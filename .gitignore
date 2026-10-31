@@ -1,0 +1,12 @@
+build/
+work/
+.DS_Store
+vendor/sqlite3.c
+vendor/sqlite3.h
+*.app
+*.zip
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.tsv
+__pycache__/

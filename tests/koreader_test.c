@@ -1,0 +1,37 @@
+#include "koreader.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+static Library lib;
+static void writefile(const char *p,const char *s){FILE*f=fopen(p,"wb");assert(f);assert(fputs(s,f)>=0);assert(!fclose(f));}
+static void init(void){memset(&lib,0,sizeof(lib));lib.count=2;strcpy(lib.books[0].path,"/mnt/ext1/Books/a.epub");strcpy(lib.books[1].path,"/mnt/ext1/Books/b.epub");lib.books[0].page=99;lib.books[0].pages=100;lib.books[0].completed=1;}
+int main(void){
+    setenv("TZ","UTC0",1);tzset();
+    char p[]="/tmp/ko-progress-XXXXXX",s[]="/tmp/ko-statistics-XXXXXX";int a=mkstemp(p),b=mkstemp(s);assert(a>=0&&b>=0);close(a);close(b);
+    KoState k;time_t now=1762214400; /* 2025-11-04 UTC */
+    writefile(p,"VSP1\t100\n2f6d6e742f657874312f426f6f6b732f622e65707562\t90\t4275\t34\t80\t0\n");
+    writefile(s,"VSS1\t100\n2025-11-04\t180\n2025-11-03\t120\n2025-11-02\t10\n2025-10-30\t60\n");
+    init();ko_load(&lib,&k,p,s,now);assert(k.stats_ready&&k.progress_ready&&k.today_seconds==180&&k.total_seconds==370&&k.streak==3&&k.read_days==4);
+    assert(strstr(lib.books[0].path,"b.epub")&&progress(&lib.books[0])==42);assert(progress(&lib.books[1])==-1&&!lib.books[1].completed); /* no stock progress leak */
+    writefile(s,"VSS1\t100\n2025-11-03\t120\n2025-11-02\t10\n");init();ko_load(&lib,&k,p,s,now);assert(k.streak==2&&k.today_seconds==0);
+    writefile(s,"VSS1\t100\n2025-11-02\t120\n");init();ko_load(&lib,&k,p,s,now);assert(k.streak==0);
+    writefile(s,"VSS1\t100\n2025-02-30\t100\n");init();ko_load(&lib,&k,p,s,now);assert(!k.stats_ready);
+    writefile(s,"VSS1\t100\n2025-11-02\t100\n2025-11-03\t100\n");init();ko_load(&lib,&k,p,s,now);assert(!k.stats_ready); /* must be descending */
+    writefile(p,"VSP1\t100\n2f6d6e742f657874312f426f6f6b732f622e65707562\t90\t20000\t34\t80\t0\n");init();ko_load(&lib,&k,p,s,now);assert(!k.progress_ready&&progress(&lib.books[0])==-1);
+    writefile(p,"VSP1\t100\n2f6d6e742f657874312f426f6f6b732f622e65707562\t90\t4275\t34\t80\t0");init();ko_load(&lib,&k,p,s,now);assert(!k.progress_ready);
+    writefile(p,"VSP1\t100\n");writefile(s,"VSS1\t100\n");init();ko_load(&lib,&k,p,s,now);assert(k.stats_ready&&k.progress_ready&&k.total_seconds==0&&k.streak==0);
+    char dir[]="/tmp/ko-ipc-XXXXXX";assert(mkdtemp(dir));char pidfile[256],proc[256],cmdline[256],request[256];
+    snprintf(pidfile,sizeof(pidfile),"%s/pid",dir);snprintf(proc,sizeof(proc),"%s/123",dir);assert(!mkdir(proc,0700));
+    snprintf(cmdline,sizeof(cmdline),"%s/123/cmdline",dir);snprintf(request,sizeof(request),"%s/request",dir);
+    writefile(pidfile,"123\n");writefile(cmdline,"/bin/sh /tmp/koreader.app");int task=0;
+    assert(ko_running_request("/mnt/ext1/Books/a ' кириллица.epub",pidfile,dir,request,&task)==1&&task==123);
+    FILE *rf=fopen(request,"rb");assert(rf);char actual[200];assert(fgets(actual,sizeof(actual),rf));fclose(rf);
+    assert(!strcmp(actual,"/mnt/ext1/Books/a ' кириллица.epub\n"));
+    writefile(cmdline,"unrelated-process");assert(ko_running_request("/mnt/ext1/Books/a.epub",pidfile,dir,request,&task)==0);
+    assert(ko_running_request("/mnt/ext1/Books/a\nepub",pidfile,dir,request,&task)==-1);
+    unlink(request);unlink(cmdline);rmdir(proc);unlink(pidfile);rmdir(dir);
+    unlink(p);unlink(s);puts("KOReader tests passed (snapshots, progress isolation, dates, streaks, malformed/empty data)");
+}
