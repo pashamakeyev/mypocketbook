@@ -21,8 +21,9 @@ cp "$mac_sdk/usr/include/zlib.h" "$mac_sdk/usr/include/zconf.h" work/inkview-610
 "$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 -Os -Ivendor -Isrc -c src/library.c -o build/library-arm.o
 "$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 -Os -Isrc -c src/koreader.c -o build/koreader-arm.o
 "$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 -Os -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c vendor/sqlite3.c -o build/sqlite-arm.o
+"$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 -Os -Wall -Wextra -Werror -Isrc -c src/metadata.c -o build/metadata-arm.o
 # Pass the DSO directly: Zig 0.14.1 panics for this named -L/-l lookup.
-"$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 build/main-arm.o build/library-arm.o build/koreader-arm.o build/sqlite-arm.o work/inkview-610/libinkview.so -lm -Wl,--allow-shlib-undefined -o build/VerseShelf-unstripped.app
+"$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 build/main-arm.o build/library-arm.o build/koreader-arm.o build/metadata-arm.o build/sqlite-arm.o work/inkview-610/libinkview.so -lm -Wl,--allow-shlib-undefined -o build/VerseShelf-unstripped.app
 "$ZIG" objcopy --strip-all build/VerseShelf-unstripped.app build/VerseShelf.app
 file build/VerseShelf.app
 shasum -a 256 build/VerseShelf.app

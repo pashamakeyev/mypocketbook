@@ -13,19 +13,22 @@ function Sleep.build(bridge)
     local function x(n)return math.floor(n*w/784)end
     local function y(n)return math.floor(n*h/1200)end
     local children={}
-    local function label(text,xx,yy,ww,size)
-        local v=TextBox:new{text=tostring(text or ""),width=x(ww),face=Font:getFace("cfont",math.max(16,x(size))),alignment="left"}
+    local function label(text,xx,yy,ww,size,max_height)
+        local v=TextBox:new{text=tostring(text or ""),width=x(ww),face=Font:getFace("cfont",math.max(16,x(size))),alignment="left",height=max_height and y(max_height) or nil,height_adjust=max_height~=nil}
         children[#children+1]={v=v,x=x(xx),y=y(yy)}
+        return v
     end
     local props=bridge.ui.doc_props or {}
-    label("СЕЙЧАС ЧИТАЮ",55,65,650,23)
-    label(props.display_title or props.title or "Текущая книга",360,145,365,30)
-    label(props.authors or props.author or "",360,340,365,25)
+    label("СЕЙЧАС ЧИТАЮ",55,55,650,23)
+    local title=label(props.display_title or props.title or "Текущая книга",345,135,350,30,180)
+    local author_top=135+title:getSize().h*1200/h+16
+    label(props.authors or props.author or "",345,author_top,350,25,100)
     local record=bridge.records[bridge.ui.document.file] or {}
-    label(record.basis and record.basis>=0 and (math.floor(record.basis/100).."% прочитано") or "Прогресс неизвестен",360,470,365,25)
+    label("ПРОГРЕСС",55,600,320,23)
+    label(record.basis and record.basis>=0 and (math.floor(record.basis/100).."% прочитано") or "Прогресс неизвестен",400,598,310,30)
     local ok,cover=pcall(bridge.ui.document.getCoverPageImage,bridge.ui.document)
     if ok and cover then
-        children[#children+1]={v=Image:new{image=cover,image_disposable=true,width=x(275),height=y(415),scale_factor=0},x=x(55),y=y(130)}
+        children[#children+1]={v=Image:new{image=cover,image_disposable=true,width=x(260),height=y(400),scale_factor=0},x=x(60),y=y(115)}
     end
     local total,today,streak,completed=0,0,0,0
     local days={};local f=io.open("/mnt/ext1/system/verseshelf/statistics.tsv","rb")
@@ -35,12 +38,18 @@ function Sleep.build(bridge)
     if not days[os.date("%Y-%m-%d",now)] then now=now-86400 end
     while days[os.date("%Y-%m-%d",now)]do streak=streak+1;now=now-86400 end
     for _,r in pairs(bridge.records)do if r.complete==1 then completed=completed+1 end end
-    label(math.floor(today/60).." мин",55,775,212,42);label(streak,310,775,180,42);label(completed,555,775,160,42)
-    label("Сегодня",55,860,212,23);label("Серия дней",285,860,212,23);label("Прочитано",520,860,212,23)
-    label("Всего "..math.floor(total/60).." мин чтения",55,990,650,25)
+    label("СТАТИСТИКА ЧТЕНИЯ",55,790,650,23)
+    label(math.floor(today/60).." мин",55,870,212,42);label(streak,310,870,180,42);label(completed,555,870,160,42)
+    label("Сегодня",55,955,212,23);label("Серия дней",285,955,212,23);label("Прочитано",520,955,212,23)
+    label("Всего "..math.floor(total/60).." мин чтения",55,1060,650,25)
     local widget=WidgetContainer:new{dimen=require("ui/geometry"):new{w=w,h=h},modal=true}
     function widget:paintTo(bb,xx,yy)
         bb:paintRect(xx,yy,w,h,BB.COLOR_WHITE)
+        for _,box in ipairs({{32,32,720,520},{32,580,720,145},{32,755,720,390}})do
+            bb:paintBorder(xx+x(box[1]),yy+y(box[2]),x(box[3]),y(box[4]),math.max(1,x(2)),BB.COLOR_BLACK,x(24))
+        end
+        bb:paintBorder(xx+x(55),yy+y(680),x(668),y(10),1,BB.COLOR_BLACK,x(4))
+        if record.basis and record.basis>0 then bb:paintRect(xx+x(55),yy+y(680),math.max(1,x(668*math.min(record.basis,10000)/10000)),y(10),BB.COLOR_BLACK)end
         for _,c in ipairs(children)do c.v:paintTo(bb,xx+c.x,yy+c.y)end
     end
     function widget:onCloseWidget()for _,c in ipairs(children)do c.v:free()end end

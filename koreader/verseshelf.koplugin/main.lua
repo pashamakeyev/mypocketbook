@@ -149,6 +149,8 @@ function Bridge:init()
         if not ok then logger.warn("VerseShelf reader association failed",err) end
     end
     for _,entry in ipairs(ReadHistory.hist or {}) do self:remember(entry.file,entry.time) end
+    local ok,err=pcall(function()require("verseshelf_metadata").start(self)end)
+    if not ok then logger.warn("VerseShelf metadata startup failed",err) end
     self:queue(true)
 end
 function Bridge:persistCurrent()
@@ -164,6 +166,12 @@ function Bridge:persistCurrent()
     if G_reader_settings then G_reader_settings:saveSetting("lastfile",path);G_reader_settings:saveSetting("start_with","last");G_reader_settings:flush() end
 end
 function Bridge:onReaderReady()
+    local link_ok,link_err=pcall(function()return require("verseshelf_linkback").apply(self)end)
+    if not link_ok or not link_err then logger.warn("VerseShelf return button unavailable",link_err) end
+    if lfs.attributes(ROOT.."/chapter-remaining-counter","mode") then
+        local ok,err=pcall(function()return require("verseshelf_panels").apply(self)end)
+        if not ok or not err then logger.warn("VerseShelf reading panels unavailable",err) end
+    end
     self.book_opened=os.time();self.last_sleep_export=nil
     local current_ok,current_err=pcall(self.persistCurrent,self)
     if not current_ok then logger.warn("VerseShelf current-book save failed",current_err) end
@@ -175,11 +183,14 @@ function Bridge:onReaderReady()
         if not ok then logger.warn("VerseShelf last-open registration failed",err) end
     end
     self:queue(true)
+    local ok,err=pcall(function()require("verseshelf_metadata").start(self)end)
+    if not ok then logger.warn("VerseShelf metadata startup failed",err) end
 end
-function Bridge:onPageUpdate() self:queue(false) end
-function Bridge:onPosUpdate() self:queue(false) end
+function Bridge:onPageUpdate() self:queue(false);if self.link_back then self.link_back:queue()end end
+function Bridge:onPosUpdate() self:queue(false);if self.link_back then self.link_back:queue()end end
 function Bridge:onSaveSettings() self:queue(true) end
 function Bridge:onResume()
+    if self.link_back then self.link_back.paused=false;self.link_back:queue()end
     if self.sleep_widget then require("verseshelf_sleep").close(self) end
     self:queue(true)
 end
@@ -190,6 +201,7 @@ function Bridge:exportSleep()
     else logger.warn("VerseShelf firmware sleep export failed",err) end
 end
 function Bridge:onSuspend()
+    if self.link_back then self.link_back.paused=true;self.link_back:hide()end
     self:onCloseDocument()
     local ok,err=pcall(self.persistCurrent,self)
     if not ok then logger.warn("VerseShelf current-book save failed",err) end
@@ -203,5 +215,5 @@ function Bridge:onCloseDocument()
     self:queue(true)
 end
 -- ReaderUI dispatches CloseWidget after statistics:onCloseDocument has flushed its final page.
-function Bridge:onCloseWidget() self:flush() end
+function Bridge:onCloseWidget() if self.link_back then self.link_back:dispose()end;self:flush() end
 return Bridge

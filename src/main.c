@@ -2,6 +2,8 @@
 #include <sys/stat.h>
 #include "library.h"
 #include "koreader.h"
+#include "metadata.h"
+#include <ctype.h>
 static KoState ko;
 enum { LIST_TOP=340, LIST_H=780 };
 /* Reference coordinates: 784 x 1200. All hit regions use the same transform. */
@@ -9,6 +11,11 @@ static Library library;
 static int width, height, selected, offset=0, settings, library_view, sort_name, status_filter, tiles, sleeping;
 static char query[256], keyboard_query[256];
 static int capture_only;
+static int group_mode,group_active,group_listing,sort_series;
+static char group_key[512];
+typedef struct {char key[512];int count;} Group;
+static Group groups[4000];
+static int group_count;
 static ifont *regular, *small, *heading, *titlefont, *number;
 static int fontsize;
 static const int bg=0xffffff, panel=0xffffff, ink=0x111111, muted=0x444444, rule=0x999999;
@@ -31,8 +38,43 @@ static unsigned letter(const unsigned char **p){
     if(c==0x451)c=0x435; /* ё sorts with е */
     return c;
 }
+static int namecmp(const char *aa,const char *bb){
+    const unsigned char *a=(const unsigned char*)aa,*b=(const unsigned char*)bb;
+    while(*a && *b){unsigned u=letter(&a),v=letter(&b);if(u!=v)return u<v?-1:1;}
+    return *a?1:*b?-1:0;
+}
+static int author_names(const Book *book,char names[16][512]){
+    const char *p=book->authors[0]?book->authors:book->author;int count=0;
+    while(*p && count<16){
+        const char *end=p;while(*end && *end!='\n' && (book->authors[0] || *end!=';'))end++;
+        const char *a=p,*b=end;while(a<b && isspace((unsigned char)*a))a++;while(b>a && isspace((unsigned char)b[-1]))b--;
+        size_t len=(size_t)(b-a);if(len>=512)len=511;
+        if(len){memcpy(names[count],a,len);names[count][len]=0;int duplicate=0;
+            for(int i=0;i<count;i++)if(!namecmp(names[i],names[count]))duplicate=1;
+            if(!duplicate)count++;
+        }
+        p=*end?end+1:end;
+    }
+    if(!count){names[0][0]=0;count=1;}return count;
+}
+static const char *group_label(const char *key){return *key?key:group_mode==1?"Автор не указан":"Без серии";}
+static void add_group(const char *key){
+    for(int i=0;i<group_count;i++)if(!namecmp(groups[i].key,key)){groups[i].count++;return;}
+    if(group_count>=4000)return;
+    snprintf(groups[group_count].key,sizeof(groups[group_count].key),"%s",key);groups[group_count++].count=1;
+}
+static int compare_groups(const void *a,const void *b){
+    const Group *x=a,*y=b;if(!x->key[0] || !y->key[0])return x->key[0]?-1:y->key[0]?1:0;
+    return namecmp(x->key,y->key);
+}
 static int compare_books(const void *a,const void *b){
     int i=*(const int*)a,j=*(const int*)b;
+    if(group_mode==2 && group_active && sort_series){
+        const Book *x=&library.books[i],*y=&library.books[j];
+        if(x->series_number_known!=y->series_number_known)return x->series_number_known?-1:1;
+        if(x->series_number_known && x->series_index!=y->series_index)return x->series_index<y->series_index?-1:1;
+        return namecmp(x->title,y->title);
+    }
     if(!sort_name && library.books[i].added!=library.books[j].added)
         return library.books[i].added>library.books[j].added?-1:1;
     const unsigned char *x=(const unsigned char*)library.books[i].title,*y=(const unsigned char*)library.books[j].title;
@@ -50,15 +92,24 @@ static int contains(const char *text,const char *needle){
     return 0;
 }
 static void rebuild_shelf(void){
-    shelf_count=0;
+    shelf_count=0;group_count=0;group_listing=group_mode && !group_active;
     for(int i=0;i<library.count;i++){
         Book *b=&library.books[i];
         if(status_filter==1 && !b->completed)continue;
         if(status_filter==2 && b->completed)continue;
-        if(!contains(b->title,query) && !contains(b->author,query))continue;
+        if(!contains(b->title,query) && !contains(b->author,query) && !contains(b->authors,query) && !contains(b->series,query))continue;
+        if(group_mode){
+            int member=0;
+            if(group_mode==2){if(group_listing)add_group(b->series);else member=!namecmp(b->series,group_key);}
+            else {char names[16][512];int n=author_names(b,names);for(int j=0;j<n;j++){
+                if(group_listing)add_group(names[j]);else if(!namecmp(names[j],group_key))member=1;
+            }}
+            if(group_listing || !member)continue;
+        }
         shelf[shelf_count++]=i;
     }
-    qsort(shelf,shelf_count,sizeof(shelf[0]),compare_books);
+    if(group_listing){qsort(groups,group_count,sizeof(groups[0]),compare_groups);shelf_count=group_count;}
+    else qsort(shelf,shelf_count,sizeof(shelf[0]),compare_books);
     if(offset>=shelf_count)offset=0;
 }
 static int shelf_index(int position){return position>=0 && position<shelf_count?shelf[position]:-1;}
@@ -141,15 +192,21 @@ static void cover(int slot,int index,int x,int y,int w,int h){
 
 }
 
-static int visible(void){return tiles?4:7;}
-static int row_height(void){return tiles?385:110;}
+static int visible(void){return tiles && !group_listing?4:7;}
+static int row_height(void){return tiles && !group_listing?385:110;}
 static int scroll_limit(void){
     int n=shelf_count-visible();if(n<0)n=0;
-    return tiles?((n+1)/2)*2:n;
+    return tiles && !group_listing?((n+1)/2)*2:n;
 }
 static void draw_shelf(void){
     area(40,LIST_TOP,710,LIST_H,panel);
     for(int row=0;row<visible();row++){
+        if(group_listing){
+            int g=offset+row;if(g>=group_count)break;int y=LIST_TOP+row*110;char count[80];
+            text(55,y+8,600,58,group_label(groups[g].key),regular,ink,ALIGN_LEFT);
+            snprintf(count,sizeof(count),"Книг: %d",groups[g].count);text(55,y+67,600,32,count,small,muted,ALIGN_LEFT);
+            text(665,y+30,45,50,"›",regular,ink,ALIGN_CENTER);area(55,y+108,650,1,rule);continue;
+        }
         int i=shelf_index(offset+row);if(i<0)break;
         Book *b=&library.books[i];char detail[512];
         if(tiles){
@@ -161,7 +218,8 @@ static void draw_shelf(void){
         }else{
             int y=LIST_TOP+row*110;
             text(55,y+6,650,58,b->title,regular,ink,ALIGN_LEFT);
-            snprintf(detail,sizeof(detail),"%s%s",b->author,b->completed?" · Прочитано":"");
+            if(group_mode==2 && group_active && b->series_number_known)snprintf(detail,sizeof(detail),"№ %.8g · %s%s",b->series_index,b->author,b->completed?" · Прочитано":"");
+            else snprintf(detail,sizeof(detail),"%s%s",b->author,b->completed?" · Прочитано":"");
             text(55,y+66,650,34,detail,small,muted,ALIGN_LEFT);
             area(55,y+108,650,1,rule);
         }
@@ -174,21 +232,31 @@ static void draw_shelf(void){
     }
 }
 static void scroll_shelf(int rows){
-    int next=offset+rows*(tiles?2:1),limit=scroll_limit();
+    int next=offset+rows*(tiles && !group_listing?2:1),limit=scroll_limit();
     if(next<0)next=0;if(next>limit)next=limit;
     if(next==offset)return;
     offset=next;selected=shelf_index(offset);draw_shelf();
     update_shelf();
 }
 static void draw(void);
+static void open_group(int index){
+    if(index<0 || index>=group_count)return;
+    snprintf(group_key,sizeof(group_key),"%s",groups[index].key);group_active=1;sort_series=group_mode==2;
+    offset=0;rebuild_shelf();selected=shelf_index(0);draw();
+}
 static void menu_done(int id){
+    if(id>=400 && id<=402){group_mode=id-400;group_active=0;group_key[0]=0;offset=0;sort_series=0;rebuild_shelf();selected=shelf_index(0);draw();return;}
+    if(id>=100 && id<=102)sort_series=id==102;
     if(id==100 || id==101)sort_name=id-100;
+    else if(id==102)sort_name=1;
     else if(id>=200 && id<=202)status_filter=id-200;
     else if(id==300 || id==301)tiles=id-300;
     else return;
     offset=0;rebuild_shelf();selected=shelf_index(0);draw();
 }
 static imenu sort_menu[]={{ITEM_ACTIVE,100,"Дата добавления",NULL},{ITEM_ACTIVE,101,"Название",NULL},{0,0,NULL,NULL}};
+static imenu grouping_menu[]={{ITEM_ACTIVE,400,"Все книги",NULL},{ITEM_ACTIVE,401,"По авторам",NULL},{ITEM_ACTIVE,402,"По сериям",NULL},{0,0,NULL,NULL}};
+static imenu series_sort_menu[]={{ITEM_ACTIVE,102,"Номер в серии",NULL},{ITEM_ACTIVE,100,"Дата добавления",NULL},{ITEM_ACTIVE,101,"Название",NULL},{0,0,NULL,NULL}};
 static imenu status_menu[]={{ITEM_ACTIVE,200,"Все книги",NULL},{ITEM_ACTIVE,201,"Прочитаны",NULL},{ITEM_ACTIVE,202,"Не прочитаны",NULL},{0,0,NULL,NULL}};
 
 
@@ -196,12 +264,44 @@ static void search_done(char *value){
     if(value)if(value!=query)snprintf(query,sizeof(query),"%s",value);
     offset=0;rebuild_shelf();selected=shelf_index(0);draw();
 }
+static void sleep_card(int y,int h){
+    roundrect(32,y,720,h,24,ink);roundrect(34,y+2,716,h-4,22,panel);
+}
+static void draw_sleep(void){
+    sleep_card(32,520);sleep_card(580,145);sleep_card(755,390);
+    text(55,55,650,42,"СЕЙЧАС ЧИТАЮ",small,muted,ALIGN_LEFT);
+    int pct=-1;
+    if(library.count){
+        Book *b=&library.books[0];pct=progress(b);
+        cover(0,0,60,115,260,400);
+        text(345,135,350,180,b->title,titlefont,ink,ALIGN_LEFT);
+        SetFont(titlefont,ink);int title_h=TextRectHeight(X(350),b->title,ALIGN_LEFT|VALIGN_TOP);
+        if(title_h>H(180))title_h=H(180);
+        int author_y=135+title_h*1200/(height-top_inset)+16;
+        text(345,author_y,350,100,b->author,regular,muted,ALIGN_LEFT);
+    }
+    text(55,600,320,45,"ПРОГРЕСС",small,muted,ALIGN_LEFT);
+    char info[160];
+    if(pct>=0)snprintf(info,sizeof(info),"%d%% прочитано",pct);else snprintf(info,sizeof(info),"Прогресс неизвестен");
+    text(400,598,310,55,info,titlefont,ink,ALIGN_LEFT);
+    roundrect(55,680,668,10,4,rule);if(pct>0)roundrect(55,680,max(8,668*pct/100),10,4,ink);
+    text(55,790,650,42,"СТАТИСТИКА ЧТЕНИЯ",small,muted,ALIGN_LEFT);
+    char today[48],streak[48],done[48];
+    if(ko.stats_ready){snprintf(today,sizeof(today),"%lld мин",ko.today_seconds/60);snprintf(streak,sizeof(streak),"%d",ko.streak);}
+    else {snprintf(today,sizeof(today),"—");snprintf(streak,sizeof(streak),"—");}
+    if(ko.progress_ready)snprintf(done,sizeof(done),"%d",ko.completed);else snprintf(done,sizeof(done),"—");
+    text(55,870,212,70,today,number,ink,ALIGN_CENTER);text(283,870,212,70,streak,number,ink,ALIGN_CENTER);text(511,870,212,70,done,number,ink,ALIGN_CENTER);
+    text(55,955,212,44,"Сегодня",small,muted,ALIGN_CENTER);text(283,955,212,44,"Серия дней",small,muted,ALIGN_CENTER);text(511,955,212,44,"Прочитано",small,muted,ALIGN_CENTER);
+    if(ko.stats_ready)snprintf(info,sizeof(info),"Всего %lld мин чтения",ko.total_seconds/60);else snprintf(info,sizeof(info),"Статистика пока недоступна");
+    text(55,1060,650,55,info,regular,muted,ALIGN_CENTER);
+}
 static void draw(void){
     width=ScreenWidth();height=ScreenHeight();top_inset=0;fonts();
     if(!regular||!small||!heading||!titlefont||!number){CloseApp();return;}
     SetClip(0,0,width,height);
     FillArea(0,0,width,height,bg);
 
+    if(sleeping){draw_sleep();if(!capture_only)FullUpdate();return;}
     if(settings)text(55,51,610,70,"Данные и настройки",heading,ink,ALIGN_LEFT);
     if(!sleeping)text(560,59,180,55,settings?"Закрыть":"Настройки",small,ink,ALIGN_CENTER);
     if(settings && !sleeping){
@@ -216,19 +316,21 @@ static void draw(void){
         FullUpdate();return;
     }
     if(library_view && !sleeping){
-        text(55,60,170,55,"‹ Назад",regular,ink,ALIGN_LEFT);
-        text(230,55,320,65,"Библиотека",titlefont,ink,ALIGN_LEFT);
+        text(55,60,170,55,group_active?"‹ Группы":"‹ Назад",regular,ink,ALIGN_LEFT);
+        const char *caption=group_mode==0?"Библиотека ▾":group_active?group_label(group_key):group_mode==1?"Авторы ▾":"Серии ▾";
+        text(230,55,320,70,caption,titlefont,ink,ALIGN_LEFT);
         DrawRect(X(55),Y(132),X(668),H(65),ink);
         char search_label[320];
-        snprintf(search_label,sizeof(search_label),"Поиск: %s",query[0]?query:"название или автор");
+        snprintf(search_label,sizeof(search_label),"Поиск: %s",query[0]?query:"книга, автор или серия");
         text(70,145,560,45,search_label,small,ink,ALIGN_LEFT);
         if(query[0])text(650,145,60,45,"×",regular,ink,ALIGN_CENTER);
         text(55,214,270,35,"Сортировка",small,muted,ALIGN_LEFT);
         text(350,214,210,35,"Статус",small,muted,ALIGN_LEFT);
-        text(580,214,145,35,"Вид",small,muted,ALIGN_LEFT);
-        choice(55,255,280,sort_name?"Название ▾":"Добавлены ▾",0);
+        if(!group_listing)text(580,214,145,35,"Вид",small,muted,ALIGN_LEFT);
+        if(group_listing)text(55,269,280,40,"По алфавиту",small,muted,ALIGN_LEFT);
+        else choice(55,255,280,sort_series?"Номер в серии ▾":sort_name?"Название ▾":"Добавлены ▾",0);
         choice(350,255,215,status_filter==0?"Все ▾":status_filter==1?"Прочитаны ▾":"Не прочитаны ▾",0);
-        view_icon(580,0,!tiles);view_icon(659,1,tiles);
+        if(!group_listing){view_icon(580,0,!tiles);view_icon(659,1,tiles);}
         draw_shelf();FullUpdate();return;
     }
     text(55,62,600,42,"СЕЙЧАС ЧИТАЮ",small,muted,ALIGN_LEFT);
@@ -290,6 +392,8 @@ static void refresh(void){
     FILE *diag=fopen("/mnt/ext1/system/verseshelf/display.log","w");
     if(diag){icanvas *c=GetCanvas();fprintf(diag,"screen=%dx%d orientation=%d panel=%d canvas=%dx%d clip=%d,%d,%d,%d\n",ScreenWidth(),ScreenHeight(),GetOrientation(),GetPanelType(),c?c->width:0,c?c->height:0,c?c->clipx1:0,c?c->clipy1:0,c?c->clipx2:0,c?c->clipy2:0);fclose(diag);}
     ko_load(&library,&ko,"/mnt/ext1/system/verseshelf/progress.tsv","/mnt/ext1/system/verseshelf/statistics.tsv",time(NULL));
+    metadata_load(&library,"/mnt/ext1/system/verseshelf/metadata.tsv");
+    metadata_request(&library,"/mnt/ext1/system/verseshelf/metadata-request.tsv");
     ko_select_current(&library,"/mnt/ext1/system/verseshelf/current.txt");
     if(selected>=library.count)selected=0;
     rebuild_shelf();
@@ -335,10 +439,10 @@ static int handler(int type,int p1,int p2){
         SetWeakTimer("verseshelf-refresh",refresh,80);
     }
     if(type==EVT_KEYPRESS){
-        if(p1==IV_KEY_BACK){if(settings){settings=0;draw();}else if(library_view){library_view=0;draw();}else CloseApp();}
-        else if(p1==IV_KEY_OK && !settings)launch(library_view?selected:0);
+        if(p1==IV_KEY_BACK){if(settings){settings=0;draw();}else if(library_view){if(group_active){group_active=0;offset=0;rebuild_shelf();}else library_view=0;draw();}else CloseApp();}
+        else if(p1==IV_KEY_OK && !settings){if(library_view && group_listing)open_group(offset);else launch(library_view?selected:0);}
         else if(!settings && library_view && library.count && (p1==IV_KEY_NEXT || p1==IV_KEY_PREV)){
-            scroll_shelf(p1==IV_KEY_NEXT?(tiles?2:7):-(tiles?2:7));
+            scroll_shelf(p1==IV_KEY_NEXT?(tiles && !group_listing?2:7):-(tiles && !group_listing?2:7));
         }
     }
     if(type==EVT_POINTERDOWN){
@@ -350,7 +454,7 @@ static int handler(int type,int p1,int p2){
             list_touch=0;
             int n=(p2-Y(LIST_TOP))*scroll_limit()/max(1,H(LIST_H));
             if(n<0)n=0;if(n>scroll_limit())n=scroll_limit();
-            offset=tiles?(n/2)*2:n;selected=shelf_index(offset);
+            offset=tiles && !group_listing?(n/2)*2:n;selected=shelf_index(offset);
             draw_shelf();update_shelf();return 0;
         }
         if(list_touch){
@@ -367,23 +471,27 @@ static int handler(int type,int p1,int p2){
             if(inside(p1,p2,55,885,668,65))SetWeakTimer("verseshelf-refresh",refresh,10);
             else if(inside(p1,p2,55,1005,668,90))CloseApp();
         } else if(library_view){
-            if(inside(p1,p2,55,40,170,85)){library_view=0;draw();}
+            if(inside(p1,p2,55,40,170,85)){
+                if(group_active){group_active=0;offset=0;rebuild_shelf();}else library_view=0;draw();
+            }else if(inside(p1,p2,230,40,320,85)){
+                OpenMenu(grouping_menu,400+group_mode,X(230),Y(120),menu_done);
+            }
             else if(inside(p1,p2,55,130,668,70)){
                 if(query[0] && p1>=X(640)){query[0]=0;search_done(query);}
                 else {snprintf(keyboard_query,sizeof(keyboard_query),"%s",query);OpenKeyboard("Название или автор",keyboard_query,sizeof(keyboard_query)-1,0,search_done);}
             }else if(inside(p1,p2,55,250,280,70)){
-                OpenMenu(sort_menu,100+sort_name,X(55),Y(320),menu_done);
+                if(!group_listing)OpenMenu(group_mode==2 && group_active?series_sort_menu:sort_menu,sort_series?102:100+sort_name,X(55),Y(320),menu_done);
             }else if(inside(p1,p2,350,250,215,70)){
                 OpenMenu(status_menu,200+status_filter,X(350),Y(320),menu_done);
             }else if(inside(p1,p2,580,250,145,70)){
-                tiles=p1>=X(650);offset=0;selected=shelf_index(0);draw();
+                if(!group_listing){tiles=p1>=X(650);offset=0;selected=shelf_index(0);draw();}
             }else if(inside(p1,p2,720,LIST_TOP,35,LIST_H)){
                 int n=(p2-Y(LIST_TOP))*scroll_limit()/max(1,H(LIST_H));
-                offset=tiles?(n/2)*2:n;draw_shelf();update_shelf();
+                offset=tiles && !group_listing?(n/2)*2:n;draw_shelf();update_shelf();
             }else if(inside(p1,p2,55,LIST_TOP,660,770)){
                 int row=(p2-Y(LIST_TOP))/max(1,H(row_height()));
-                if(tiles)row=row*2+(p1>=X(390));
-                launch(shelf_index(offset+row));
+                if(group_listing)open_group(offset+row);
+                else {if(tiles)row=row*2+(p1>=X(390));launch(shelf_index(offset+row));}
             }
         } else if(inside(p1,p2,55,130,275,415)||inside(p1,p2,55,590,668,85))launch(0);
         else if(inside(p1,p2,55,library_button_y(),668,80)){

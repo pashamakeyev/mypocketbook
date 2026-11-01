@@ -1,1 +1,1 @@
-return { fullname = "VerseShelf bridge", description = "Exports reading progress and saved KOReader statistics to the VerseShelf library. No network or root access." }
+return { fullname = "VerseShelf bridge", description = "Exports reading progress, saved reading statistics and EPUB/FB2 file metadata to VerseShelf. No network or root access." }

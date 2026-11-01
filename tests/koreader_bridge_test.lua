@@ -11,6 +11,7 @@ package.preload["ffi/inkview"] = function()return {FindTaskByAppName=function()r
 end}end
 package.preload["ui/widget/infomessage"] = function()return {new=function(_,o)return o end}end
 package.preload["verseshelf_sleep"] = function()return {export=function()end}end
+package.preload["verseshelf_metadata"] = function()return {start=function()end}end
 local now = 1762214500
 local book = "/mnt/ext1/Books/a book ' кириллица.epub"
 local data = { percent_finished=0.25, doc_pages=100, summary={status="reading"} }

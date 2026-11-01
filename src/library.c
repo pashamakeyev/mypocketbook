@@ -38,7 +38,7 @@ int load_library(Library *l,const char *path) {
         Book b={0}; col(s,0,b.path,sizeof(b.path));
         if (sqlite3_column_bytes(s,0)>=(int)sizeof(b.path) || !supported_path(b.path)) continue;
         struct stat st; if (stat(b.path,&st) || !S_ISREG(st.st_mode)) continue;
-        b.id=sqlite3_column_int64(s,7);
+        b.id=sqlite3_column_int64(s,7);b.modified=st.st_mtime;b.bytes=st.st_size;
         int duplicate=0;
         for(int i=0;i<l->count;i++) if(l->books[i].id==b.id || !strcmp(l->books[i].path,b.path)) duplicate=1;
         if(duplicate) continue;
@@ -58,6 +58,13 @@ int load_library(Library *l,const char *path) {
             for(int i=0;i<l->count;i++)if(l->books[i].id==id)l->books[i].added=added>0?added:0;
         }
     }
+    sqlite3_finalize(s);s=NULL;
+    if(sqlite3_prepare_v2(db,"SELECT id,series,numinseries FROM books_impl",-1,&s,NULL)==SQLITE_OK){
+        while(sqlite3_step(s)==SQLITE_ROW)for(int i=0;i<l->count;i++)if(l->books[i].id==sqlite3_column_int64(s,0)){
+            col(s,1,l->books[i].series,sizeof(l->books[i].series));
+            if(sqlite3_column_type(s,2)!=SQLITE_NULL && sqlite3_column_double(s,2)>0){l->books[i].series_index=sqlite3_column_double(s,2);l->books[i].series_number_known=1;}
+        }
+    }
     sqlite3_finalize(s); sqlite3_close(db); l->from_db=1; return 0;
 fail:
     snprintf(l->error,sizeof(l->error),"%s",db?sqlite3_errmsg(db):"No database");
@@ -75,7 +82,7 @@ static void scan(Library *l,const char *root,int depth,int *visited) {
         else if(S_ISREG(st.st_mode) && supported_path(path)) {
             Book *b=&l->books[l->count++]; memset(b,0,sizeof(*b));
             snprintf(b->path,sizeof(b->path),"%s",path);
-            snprintf(b->title,sizeof(b->title),"%s",e->d_name); b->page=-1;
+            snprintf(b->title,sizeof(b->title),"%s",e->d_name); b->page=-1;b->modified=st.st_mtime;b->bytes=st.st_size;
         }
     } closedir(d);
 }
