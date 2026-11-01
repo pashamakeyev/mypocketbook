@@ -23,6 +23,12 @@ int main(void){
     writefile(p,"VSP1\t100\n2f6d6e742f657874312f426f6f6b732f622e65707562\t90\t20000\t34\t80\t0\n");init();ko_load(&lib,&k,p,s,now);assert(!k.progress_ready&&progress(&lib.books[0])==-1);
     writefile(p,"VSP1\t100\n2f6d6e742f657874312f426f6f6b732f622e65707562\t90\t4275\t34\t80\t0");init();ko_load(&lib,&k,p,s,now);assert(!k.progress_ready);
     writefile(p,"VSP1\t100\n");writefile(s,"VSS1\t100\n");init();ko_load(&lib,&k,p,s,now);assert(k.stats_ready&&k.progress_ready&&k.total_seconds==0&&k.streak==0);
+    init();lib.books[0].opened=999999; /* history ordering must not override the active document */
+    writefile(p,"2f6d6e742f657874312f426f6f6b732f622e65707562\n");
+    assert(ko_select_current(&lib,p) && strstr(lib.books[0].path,"b.epub"));
+    assert(strstr(lib.books[1].path,"a.epub") && lib.count==2);
+    writefile(p,"zz\n");assert(!ko_select_current(&lib,p) && strstr(lib.books[0].path,"b.epub"));
+    writefile(p,"2f6d6e742f657874312f426f6f6b732f612e65707562\nextra\n");assert(!ko_select_current(&lib,p));
     char dir[]="/tmp/ko-ipc-XXXXXX";assert(mkdtemp(dir));char pidfile[256],proc[256],cmdline[256],request[256];
     snprintf(pidfile,sizeof(pidfile),"%s/pid",dir);snprintf(proc,sizeof(proc),"%s/123",dir);assert(!mkdir(proc,0700));
     snprintf(cmdline,sizeof(cmdline),"%s/123/cmdline",dir);snprintf(request,sizeof(request),"%s/request",dir);

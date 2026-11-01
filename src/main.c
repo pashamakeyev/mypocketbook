@@ -1,31 +1,100 @@
 #include <inkview.h>
+#include <sys/stat.h>
 #include "library.h"
 #include "koreader.h"
 static KoState ko;
+enum { LIST_TOP=340, LIST_H=780 };
 /* Reference coordinates: 784 x 1200. All hit regions use the same transform. */
 static Library library;
-static int width, height, selected, offset=1, settings;
+static int width, height, selected, offset=0, settings, library_view, sort_name, status_filter, tiles, sleeping;
+static char query[256], keyboard_query[256];
+static int capture_only;
 static ifont *regular, *small, *heading, *titlefont, *number;
 static int fontsize;
-static const int bg=0xffffff, panel=0xffffff, ink=0x111111, muted=0x666666, rule=0xdddddd;
+static const int bg=0xffffff, panel=0xffffff, ink=0x111111, muted=0x444444, rule=0x999999;
 typedef struct {char path[4096];int w,h;ibitmap *bitmap;} Cover;
-static Cover covers[4];
+static Cover covers[6];
 static int X(int v){return v*width/784;}
-static int Y(int v){return v*height/1200;}
-static int S(int v){int a=X(v),b=Y(v);return a<b?a:b;}
+/* Leave room below the firmware status/task controls. */
+static int top_inset, touch_x, touch_y, list_touch;
+static int Y(int v){return top_inset+v*(height-top_inset)/1200;}
+static int H(int v){return v*(height-top_inset)/1200;}
+static int shelf[1000], shelf_count, scroll_updates;
+static int library_button_y(void){return 1070-(36000+(height-top_inset)/2)/(height-top_inset);}
+static unsigned letter(const unsigned char **p){
+    unsigned c=*(*p)++;
+    if(c>=0xc0 && c<0xe0 && **p){c=((c&31)<<6)|(*(*p)++&63);}
+    else if(c>=0xe0 && c<0xf0 && (*p)[0] && (*p)[1]){c=((c&15)<<12)|(((*p)[0]&63)<<6)|((*p)[1]&63);*p+=2;}
+    if(c>='A' && c<='Z')c+=32;
+    if(c>=0x410 && c<=0x42f)c+=32;
+    if(c==0x401)c=0x451;
+    if(c==0x451)c=0x435; /* ё sorts with е */
+    return c;
+}
+static int compare_books(const void *a,const void *b){
+    int i=*(const int*)a,j=*(const int*)b;
+    if(!sort_name && library.books[i].added!=library.books[j].added)
+        return library.books[i].added>library.books[j].added?-1:1;
+    const unsigned char *x=(const unsigned char*)library.books[i].title,*y=(const unsigned char*)library.books[j].title;
+    while(*x && *y){unsigned u=letter(&x),v=letter(&y);if(u!=v)return u<v?-1:1;}
+    if(*x || *y)return *x?1:-1;
+    return strcmp(library.books[i].path,library.books[j].path);
+}
+static int contains(const char *text,const char *needle){
+    if(!*needle)return 1;
+    for(const unsigned char *start=(const unsigned char*)text;*start;){
+        const unsigned char *a=start,*b=(const unsigned char*)needle;
+        while(*a && *b){if(letter(&a)!=letter(&b))break;if(!*b)return 1;}
+        letter(&start);
+    }
+    return 0;
+}
+static void rebuild_shelf(void){
+    shelf_count=0;
+    for(int i=0;i<library.count;i++){
+        Book *b=&library.books[i];
+        if(status_filter==1 && !b->completed)continue;
+        if(status_filter==2 && b->completed)continue;
+        if(!contains(b->title,query) && !contains(b->author,query))continue;
+        shelf[shelf_count++]=i;
+    }
+    qsort(shelf,shelf_count,sizeof(shelf[0]),compare_books);
+    if(offset>=shelf_count)offset=0;
+}
+static int shelf_index(int position){return position>=0 && position<shelf_count?shelf[position]:-1;}
+static int S(int v){int a=X(v),b=H(v);return a<b?a:b;}
 static int max(int a,int b){return a>b?a:b;}
-static void area(int x,int y,int w,int h,int color){FillArea(X(x),Y(y),X(w),Y(h),color);}
+static void area(int x,int y,int w,int h,int color){FillArea(X(x),Y(y),X(w),H(h),color);}
 static void text(int x,int y,int w,int h,const char *s,ifont *f,int color,int align){
-    SetFont(f,color);DrawTextRect(X(x),Y(y),X(w),Y(h),s,align|VALIGN_TOP);
+    SetFont(f,color);DrawTextRect(X(x),Y(y),X(w),H(h),s,align|VALIGN_TOP);
 }
 static void roundrect(int x,int y,int w,int h,int r,int color){
     /* Integer scanlines: the same primitive on host preview and InkView. */
-    x=X(x);y=Y(y);w=X(w);h=Y(h);r=S(r);
+    x=X(x);y=Y(y);w=X(w);h=H(h);r=S(r);
     FillArea(x+r,y,w-2*r,h,color);FillArea(x,y+r,w,h-2*r,color);
     for(int i=0;i<r;i++) {int d=r-i-1,dx=0;while((dx+1)*(dx+1)+d*d<=r*r)dx++;
         FillArea(x+r-dx,y+i,w-2*r+2*dx,1,color);
         FillArea(x+r-dx,y+h-1-i,w-2*r+2*dx,1,color);
     }
+}
+static void choice(int x,int y,int w,const char *label,int active){
+    if(active)area(x,y,w,60,ink);
+    else DrawRect(X(x),Y(y),X(w),H(60),muted);
+    text(x+6,y+14,w-12,40,label,small,active?panel:ink,ALIGN_CENTER);
+}
+static void view_icon(int x,int grid,int active){
+    int fg=active?panel:ink;
+    choice(x,255,66,"",active);
+    if(grid){for(int row=0;row<2;row++)for(int col=0;col<2;col++)
+        area(x+16+20*col,269+18*row,14,12,fg);
+    }else{for(int row=0;row<3;row++){
+        area(x+13,269+13*row,6,5,fg);area(x+24,269+13*row,28,5,fg);
+    }}
+}
+static void update_shelf(void){
+    /* Periodic full refresh clears e-ink ghosting; other scrolls touch only the list. */
+    if(++scroll_updates%6==0)FullUpdate();
+    else PartialUpdate(X(40),Y(LIST_TOP),X(710),H(LIST_H));
 }
 static ifont *openfont(const char *name,int size){
     ifont *f=OpenFont(name,size,1);
@@ -43,24 +112,24 @@ static void fonts(void){
 static void cover(int slot,int index,int x,int y,int w,int h){
     if(index<0 || index>=library.count)return;
     Cover *c=&covers[slot];Book *b=&library.books[index];
-    if(strcmp(c->path,b->path) || c->w!=X(w) || c->h!=Y(h)) {
-        free(c->bitmap);c->bitmap=GetBookCover(b->path,max(X(w),Y(h)),max(X(w),Y(h)));
+    if(strcmp(c->path,b->path) || c->w!=X(w) || c->h!=H(h)) {
+        free(c->bitmap);c->bitmap=GetBookCover(b->path,max(X(w),H(h)),max(X(w),H(h)));
         if(c->bitmap && c->bitmap->width && c->bitmap->height){
             ibitmap *source=c->bitmap;int cw=source->width,ch=source->height;
-            if((long long)cw*Y(h)>(long long)ch*X(w))cw=(long long)ch*X(w)/Y(h);
-            else ch=(long long)cw*Y(h)/X(w);
-            ibitmap *cropped=BitmapStretchCopy(source,(source->width-cw)/2,(source->height-ch)/2,cw,ch,X(w),Y(h));
+            if((long long)cw*H(h)>(long long)ch*X(w))cw=(long long)ch*X(w)/H(h);
+            else ch=(long long)cw*H(h)/X(w);
+            ibitmap *cropped=BitmapStretchCopy(source,(source->width-cw)/2,(source->height-ch)/2,cw,ch,X(w),H(h));
             if(cropped){free(source);c->bitmap=cropped;}
         }
-        snprintf(c->path,sizeof(c->path),"%s",b->path);c->w=X(w);c->h=Y(h);
+        snprintf(c->path,sizeof(c->path),"%s",b->path);c->w=X(w);c->h=H(h);
     }
     roundrect(x,y,w,h,30,rule);
     if(c->bitmap) {
         /* Center-cropped at the target aspect ratio, without distorting the cover. */
-        SetClip(X(x),Y(y),X(w),Y(h));
-        DrawBitmap(X(x)+(X(w)-c->bitmap->width)/2,Y(y)+(Y(h)-c->bitmap->height)/2,c->bitmap);
+        SetClip(X(x),Y(y),X(w),H(h));
+        DrawBitmap(X(x)+(X(w)-c->bitmap->width)/2,Y(y)+(H(h)-c->bitmap->height)/2,c->bitmap);
         SetClip(0,0,width,height);
-        int r=S(30),xx=X(x),yy=Y(y),ww=X(w),hh=Y(h);
+        int r=S(30),xx=X(x),yy=Y(y),ww=X(w),hh=H(h);
         for(int i=0;i<r;i++){int d=r-i-1,dx=0;while((dx+1)*(dx+1)+d*d<=r*r)dx++;
             int cut=r-dx;
             FillArea(xx,yy+i,cut,1,panel);FillArea(xx+ww-cut,yy+i,cut,1,panel);
@@ -69,16 +138,73 @@ static void cover(int slot,int index,int x,int y,int w,int h){
     } else {
         text(x+15,y+30,w-30,h-60,b->title,small,ink,ALIGN_CENTER);
     }
-    if(index==selected && selected>0)DrawRect(X(x)-2,Y(y)-2,X(w)+4,Y(h)+4,ink);
+
+}
+
+static int visible(void){return tiles?4:7;}
+static int row_height(void){return tiles?385:110;}
+static int scroll_limit(void){
+    int n=shelf_count-visible();if(n<0)n=0;
+    return tiles?((n+1)/2)*2:n;
+}
+static void draw_shelf(void){
+    area(40,LIST_TOP,710,LIST_H,panel);
+    for(int row=0;row<visible();row++){
+        int i=shelf_index(offset+row);if(i<0)break;
+        Book *b=&library.books[i];char detail[512];
+        if(tiles){
+            int x=55+(row%2)*345,y=LIST_TOP+(row/2)*385;
+            DrawRect(X(x),Y(y),X(310),H(374),muted);
+            cover(row+1,i,x+65,y+8,180,260);
+            text(x+12,y+280,286,54,b->title,small,ink,ALIGN_CENTER);
+            text(x+12,y+340,286,28,b->author,small,muted,ALIGN_CENTER);
+        }else{
+            int y=LIST_TOP+row*110;
+            text(55,y+6,650,58,b->title,regular,ink,ALIGN_LEFT);
+            snprintf(detail,sizeof(detail),"%s%s",b->author,b->completed?" · Прочитано":"");
+            text(55,y+66,650,34,detail,small,muted,ALIGN_LEFT);
+            area(55,y+108,650,1,rule);
+        }
+    }
+    if(!shelf_count)text(55,490,650,100,"Книги не найдены",regular,muted,ALIGN_LEFT);
+    if(shelf_count>visible()){
+        int thumb=max(40,LIST_H*visible()/shelf_count),limit=scroll_limit();
+        area(736,LIST_TOP,6,LIST_H,rule);
+        area(731,LIST_TOP+(LIST_H-thumb)*offset/limit,14,thumb,ink);
+    }
+}
+static void scroll_shelf(int rows){
+    int next=offset+rows*(tiles?2:1),limit=scroll_limit();
+    if(next<0)next=0;if(next>limit)next=limit;
+    if(next==offset)return;
+    offset=next;selected=shelf_index(offset);draw_shelf();
+    update_shelf();
+}
+static void draw(void);
+static void menu_done(int id){
+    if(id==100 || id==101)sort_name=id-100;
+    else if(id>=200 && id<=202)status_filter=id-200;
+    else if(id==300 || id==301)tiles=id-300;
+    else return;
+    offset=0;rebuild_shelf();selected=shelf_index(0);draw();
+}
+static imenu sort_menu[]={{ITEM_ACTIVE,100,"Дата добавления",NULL},{ITEM_ACTIVE,101,"Название",NULL},{0,0,NULL,NULL}};
+static imenu status_menu[]={{ITEM_ACTIVE,200,"Все книги",NULL},{ITEM_ACTIVE,201,"Прочитаны",NULL},{ITEM_ACTIVE,202,"Не прочитаны",NULL},{0,0,NULL,NULL}};
+
+
+static void search_done(char *value){
+    if(value)if(value!=query)snprintf(query,sizeof(query),"%s",value);
+    offset=0;rebuild_shelf();selected=shelf_index(0);draw();
 }
 static void draw(void){
-    width=ScreenWidth();height=ScreenHeight();fonts();
+    width=ScreenWidth();height=ScreenHeight();top_inset=0;fonts();
     if(!regular||!small||!heading||!titlefont||!number){CloseApp();return;}
+    SetClip(0,0,width,height);
     FillArea(0,0,width,height,bg);
-    roundrect(29,24,726,1154,35,rule);roundrect(31,26,722,1150,33,panel);
-    text(55,51,610,70,settings?"Данные и настройки":"Моя библиотека",heading,ink,ALIGN_LEFT);
-    text(684,59,50,55,settings?"×":"⚙",titlefont,muted,ALIGN_CENTER);
-    if(settings){
+
+    if(settings)text(55,51,610,70,"Данные и настройки",heading,ink,ALIGN_LEFT);
+    if(!sleeping)text(560,59,180,55,settings?"Закрыть":"Настройки",small,ink,ALIGN_CENTER);
+    if(settings && !sleeping){
         int finished=0,opened=0;char s[512];
         for(int i=0;i<library.count;i++){finished+=library.books[i].completed;opened+=library.books[i].opened>0;}
         snprintf(s,sizeof(s),"Книг: %d%s\nОткрывались в KOReader: %d\nПрочитано в KOReader: %d\nВсего: %lld мин · Дней чтения: %d",library.count,library.truncated?" (лимит)":"",opened,finished,ko.total_seconds/60,ko.read_days);
@@ -89,50 +215,100 @@ static void draw(void){
         text(55,1020,668,55,"Закрыть приложение",regular,muted,ALIGN_CENTER);
         FullUpdate();return;
     }
-    text(55,132,668,42,"СЕЙЧАС ЧИТАЮ",small,muted,ALIGN_LEFT);
+    if(library_view && !sleeping){
+        text(55,60,170,55,"‹ Назад",regular,ink,ALIGN_LEFT);
+        text(230,55,320,65,"Библиотека",titlefont,ink,ALIGN_LEFT);
+        DrawRect(X(55),Y(132),X(668),H(65),ink);
+        char search_label[320];
+        snprintf(search_label,sizeof(search_label),"Поиск: %s",query[0]?query:"название или автор");
+        text(70,145,560,45,search_label,small,ink,ALIGN_LEFT);
+        if(query[0])text(650,145,60,45,"×",regular,ink,ALIGN_CENTER);
+        text(55,214,270,35,"Сортировка",small,muted,ALIGN_LEFT);
+        text(350,214,210,35,"Статус",small,muted,ALIGN_LEFT);
+        text(580,214,145,35,"Вид",small,muted,ALIGN_LEFT);
+        choice(55,255,280,sort_name?"Название ▾":"Добавлены ▾",0);
+        choice(350,255,215,status_filter==0?"Все ▾":status_filter==1?"Прочитаны ▾":"Не прочитаны ▾",0);
+        view_icon(580,0,!tiles);view_icon(659,1,tiles);
+        draw_shelf();FullUpdate();return;
+    }
+    text(55,62,600,42,"СЕЙЧАС ЧИТАЮ",small,muted,ALIGN_LEFT);
     if(library.count){
-        Book *b=&library.books[0];char s[160];int pct=progress(b);
-        cover(0,0,55,186,210,316);
-        text(289,190,434,80,b->title,titlefont,ink,ALIGN_LEFT);
-        text(289,272,434,42,b->author[0]?b->author:"Автор не указан",regular,muted,ALIGN_LEFT);
-        roundrect(289,324,434,10,5,rule);
-        if(pct>0)roundrect(289,324,max(10,434*pct/100),10,5,muted);
-        if(pct<0)snprintf(s,sizeof(s),"Прогресс пока неизвестен");
-        else if(b->page>=0 && b->pages>0)snprintf(s,sizeof(s),"%d%% · %d из %d стр.",pct,b->page,b->pages);
-        else snprintf(s,sizeof(s),"%d%% · KOReader",pct);
-        text(289,350,434,42,s,regular,ink,ALIGN_LEFT);
-        roundrect(289,406,434,62,31,ink);
-        text(296,418,420,46,"Продолжить чтение",regular,panel,ALIGN_CENTER);
-    } else text(55,200,668,260,"В библиотеке пока нет книг.\nДобавьте FB2/EPUB и обновите\nбиблиотеку в настройках.",regular,muted,ALIGN_LEFT);
-    area(55,542,668,2,rule);
+        Book *b=&library.books[0];char info[160];int pct=progress(b);
+        cover(0,0,55,130,275,415);
+        text(360,140,365,180,b->title,titlefont,ink,ALIGN_LEFT);
+        text(360,335,365,100,b->author[0]?b->author:"Автор не указан",regular,muted,ALIGN_LEFT);
+        if(pct<0)snprintf(info,sizeof(info),"Прогресс неизвестен");
+        else snprintf(info,sizeof(info),"%d%% прочитано",pct);
+        text(360,450,365,48,info,regular,ink,ALIGN_LEFT);
+        roundrect(360,515,365,10,5,rule);
+        if(pct>0)roundrect(360,515,max(10,365*pct/100),10,5,muted);
+        if(!sleeping)roundrect(55,590,668,85,25,ink);
+        if(!sleeping)text(65,612,648,50,"Продолжить чтение",regular,panel,ALIGN_CENTER);
+    }else text(55,200,668,200,"Добавьте FB2/EPUB в библиотеку",regular,muted,ALIGN_LEFT);
+    area(55,724,668,2,rule);
     char done[48],today[48],streak[48];
     if(ko.progress_ready)snprintf(done,sizeof(done),"%d",ko.completed);else snprintf(done,sizeof(done),"—");
     if(ko.stats_ready){snprintf(today,sizeof(today),"%lld мин",ko.today_seconds/60);snprintf(streak,sizeof(streak),"%d",ko.streak);}
     else {snprintf(today,sizeof(today),"—");snprintf(streak,sizeof(streak),"—");}
-    text(55,589,212,65,today,number,ink,ALIGN_CENTER);
-    text(283,589,212,65,streak,number,ink,ALIGN_CENTER);
-    text(511,589,212,65,done,number,ink,ALIGN_CENTER);
-    text(55,655,212,44,"Сегодня",regular,muted,ALIGN_CENTER);
-    text(283,655,212,44,"Серия дней",regular,muted,ALIGN_CENTER);
-    text(511,655,212,44,"Прочитано",regular,muted,ALIGN_CENTER);
-    text(55,713,668,42,offset<library.count && library.books[offset].opened>0?"НЕДАВНО ОТКРЫВАЛ":"БИБЛИОТЕКА",small,muted,ALIGN_LEFT);
-    for(int i=0;i<3;i++)cover(i+1,offset+i,55+228*i,763,212,318);
-    int pages=library.count>1?(library.count-2)/3+1:1;char nav[64];
-    snprintf(nav,sizeof(nav),"‹     %d / %d     ›",(offset-1)/3+1,pages);
-    text(55,1110,400,45,nav,small,muted,ALIGN_LEFT);
-    text(480,1110,243,45,"Обновить",small,muted,ALIGN_RIGHT);
-    FullUpdate();
+    text(55,775,212,70,today,number,ink,ALIGN_CENTER);
+    text(283,775,212,70,streak,number,ink,ALIGN_CENTER);
+    text(511,775,212,70,done,number,ink,ALIGN_CENTER);
+    text(55,855,212,44,"Сегодня",small,muted,ALIGN_CENTER);
+    text(283,855,212,44,"Серия дней",small,muted,ALIGN_CENTER);
+    text(511,855,212,44,"Прочитано",small,muted,ALIGN_CENTER);
+    char total[128];
+    if(ko.stats_ready)snprintf(total,sizeof(total),"Всего %lld мин · Дней чтения: %d",ko.total_seconds/60,ko.read_days);
+    else snprintf(total,sizeof(total),"Статистика появится после чтения в KOReader");
+    text(55,965,668,60,total,small,muted,ALIGN_CENTER);
+    if(!sleeping)roundrect(55,library_button_y(),668,80,25,ink);
+    if(!sleeping)text(65,library_button_y()+20,648,50,"Библиотека",regular,panel,ALIGN_CENTER);
+    if(!capture_only)FullUpdate();
+}
+static void le32(unsigned char *p,unsigned v){for(int i=0;i<4;i++)p[i]=(unsigned char)(v>>(8*i));}
+static int write_sleep_bitmap(const char *path,const ibitmap *image){
+    if(!image || (image->depth!=8 && image->depth!=4))return -1;
+    unsigned stride=(image->width+3)&~3u,size=stride*image->height;
+    unsigned char header[1078]={0};header[0]='B';header[1]='M';
+    le32(header+2,1078+size);le32(header+10,1078);le32(header+14,40);
+    le32(header+18,image->width);le32(header+22,image->height);
+    header[26]=1;header[28]=8;le32(header+34,size);le32(header+46,256);
+    for(int i=0;i<256;i++){header[54+i*4]=i;header[55+i*4]=i;header[56+i*4]=i;}
+    FILE *f=fopen(path,"wb");if(!f)return -1;
+    int ok=fwrite(header,1,sizeof(header),f)==sizeof(header);
+    unsigned char *row=calloc(1,stride);if(!row){fclose(f);return -1;}
+    for(int y=image->height-1;y>=0 && ok;y--){
+        const unsigned char *source=image->data+y*image->scanline;
+        for(int x=0;x<image->width;x++)row[x]=image->depth==8?source[x]:((x&1)?source[x/2]&15:source[x/2]>>4)*17;
+        ok=fwrite(row,1,stride,f)==stride;
+    }
+    free(row);if(fclose(f))ok=0;return ok?0:-1;
 }
 static void refresh(void){
     if(load_library(&library,"/mnt/ext1/system/explorer-3/explorer-3.db")){
         scan_books(&library,"/mnt/ext1/Books");scan_books(&library,"/mnt/ext2/Books");
     }
+    FILE *diag=fopen("/mnt/ext1/system/verseshelf/display.log","w");
+    if(diag){icanvas *c=GetCanvas();fprintf(diag,"screen=%dx%d orientation=%d panel=%d canvas=%dx%d clip=%d,%d,%d,%d\n",ScreenWidth(),ScreenHeight(),GetOrientation(),GetPanelType(),c?c->width:0,c?c->height:0,c?c->clipx1:0,c?c->clipy1:0,c?c->clipx2:0,c?c->clipy2:0);fclose(diag);}
     ko_load(&library,&ko,"/mnt/ext1/system/verseshelf/progress.tsv","/mnt/ext1/system/verseshelf/statistics.tsv",time(NULL));
+    ko_select_current(&library,"/mnt/ext1/system/verseshelf/current.txt");
     if(selected>=library.count)selected=0;
-    if(offset>=library.count)offset=1;
+    rebuild_shelf();
     /* Refresh covers after reader/cache updates even if paths stayed the same. */
-    for(int i=0;i<4;i++){free(covers[i].bitmap);memset(&covers[i],0,sizeof(covers[i]));}
-    draw();
+    for(int i=0;i<6;i++){free(covers[i].bitmap);memset(&covers[i],0,sizeof(covers[i]));}
+    if(access("/mnt/ext1/system/verseshelf/enable-firmware-sleep",F_OK)){draw();return;}
+    int previous_sleep=sleeping;
+    capture_only=1;sleeping=1;draw();
+    mkdir("/mnt/ext1/system/resources",0777);mkdir("/mnt/ext1/system/resources/Line",0777);
+    ibitmap *snapshot=BitmapFromScreen(0,0,width,height);
+    if(snapshot){
+        const char *targets[]={"/mnt/ext1/system/resources/Line/taskmgr_lock_background.bmp","/mnt/ext1/system/logo/bookcover"};
+        for(int i=0;i<2;i++){
+            char tmp[512];snprintf(tmp,sizeof(tmp),"%s.tmp",targets[i]);
+            if(!write_sleep_bitmap(tmp,snapshot))rename(tmp,targets[i]);
+        }
+        free(snapshot);
+    }
+    capture_only=0;sleeping=previous_sleep;draw();
 }
 static void launch(int i){
     if(i<0 || i>=library.count)return;
@@ -144,37 +320,79 @@ static void launch(int i){
     if(handoff<0){Message(ICON_WARNING,"VerseShelf","Не удалось передать книгу KOReader",3000);return;}
     if(handoff>0){SetActiveTask(task,0);return;}
     const char *args[]={library.books[i].path};
-    if(OpenTask(reader,1,args,0)<0)Message(ICON_WARNING,"VerseShelf","Не удалось запустить KOReader",3000);
+    if(OpenTask(reader,1,args,TASK_MAKEACTIVE)<0)Message(ICON_WARNING,"VerseShelf","Не удалось запустить KOReader",3000);
 }
+static void resume_book(void){if(library.count)launch(0);}
 static int inside(int px,int py,int x,int y,int w,int h){return px>=X(x)&&px<X(x+w)&&py>=Y(y)&&py<Y(y+h);}
 static int handler(int type,int p1,int p2){
+    if(type==EVT_INIT){SetPanelType(PANEL_DISABLED);SetOrientation(0);}
+    if(type==EVT_ORIENTATION){SetOrientation(0);draw();}
+    if(type==EVT_HIDE && get_keylock()){sleeping=1;draw();}
     if(type==EVT_SHOW || type==EVT_ACTIVATE){
+        int waking=sleeping;sleeping=0;
+        if(waking)SetWeakTimer("verseshelf-wake-reader",resume_book,300);
         /* Leave firmware's show handler before reading SQLite/extracting covers. */
         SetWeakTimer("verseshelf-refresh",refresh,80);
     }
     if(type==EVT_KEYPRESS){
-        if(p1==IV_KEY_BACK){if(settings){settings=0;draw();}else CloseApp();}
-        else if(p1==IV_KEY_OK && !settings)launch(selected);
-        else if(!settings && library.count && (p1==IV_KEY_NEXT || p1==IV_KEY_PREV)){
-            selected=(selected+library.count+(p1==IV_KEY_NEXT?1:-1))%library.count;
-            if(selected>0)offset=1+((selected-1)/3)*3;draw();
+        if(p1==IV_KEY_BACK){if(settings){settings=0;draw();}else if(library_view){library_view=0;draw();}else CloseApp();}
+        else if(p1==IV_KEY_OK && !settings)launch(library_view?selected:0);
+        else if(!settings && library_view && library.count && (p1==IV_KEY_NEXT || p1==IV_KEY_PREV)){
+            scroll_shelf(p1==IV_KEY_NEXT?(tiles?2:7):-(tiles?2:7));
         }
     }
+    if(type==EVT_POINTERDOWN){
+        list_touch=!settings && library_view && inside(p1,p2,40,LIST_TOP,710,LIST_H);
+        touch_x=p1;touch_y=p2;
+    }
     if(type==EVT_POINTERUP){
-        if(inside(p1,p2,670,40,70,90)){settings=!settings;draw();}
+        if(list_touch && touch_x>=X(720)){
+            list_touch=0;
+            int n=(p2-Y(LIST_TOP))*scroll_limit()/max(1,H(LIST_H));
+            if(n<0)n=0;if(n>scroll_limit())n=scroll_limit();
+            offset=tiles?(n/2)*2:n;selected=shelf_index(offset);
+            draw_shelf();update_shelf();return 0;
+        }
+        if(list_touch){
+            int dx=p1-touch_x,dy=p2-touch_y;
+            list_touch=0;
+            if(abs(dy)>max(24,H(45)) && abs(dy)>abs(dx)){
+                int rows=max(1,abs(dy)/max(1,H(row_height())));
+                scroll_shelf(dy<0?rows:-rows);return 0;
+            }
+            if(abs(dx)>24 || abs(dy)>24)return 0;
+        }
+        if(inside(p1,p2,560,40,180,90)){settings=!settings;draw();}
         else if(settings){
             if(inside(p1,p2,55,885,668,65))SetWeakTimer("verseshelf-refresh",refresh,10);
             else if(inside(p1,p2,55,1005,668,90))CloseApp();
-        } else if(inside(p1,p2,55,186,210,316)||inside(p1,p2,289,406,434,62))launch(0);
-        else if(inside(p1,p2,55,763,668,318)){
-            for(int i=0;i<3;i++)if(inside(p1,p2,55+228*i,763,212,318))launch(offset+i);
-        } else if(inside(p1,p2,55,1095,668,65)){
-            if(p1>=X(480))SetWeakTimer("verseshelf-refresh",refresh,10);
-            else {if(p1<X(220)){if(offset>1)offset-=3;}else if(offset+3<library.count)offset+=3;selected=0;draw();}
+        } else if(library_view){
+            if(inside(p1,p2,55,40,170,85)){library_view=0;draw();}
+            else if(inside(p1,p2,55,130,668,70)){
+                if(query[0] && p1>=X(640)){query[0]=0;search_done(query);}
+                else {snprintf(keyboard_query,sizeof(keyboard_query),"%s",query);OpenKeyboard("Название или автор",keyboard_query,sizeof(keyboard_query)-1,0,search_done);}
+            }else if(inside(p1,p2,55,250,280,70)){
+                OpenMenu(sort_menu,100+sort_name,X(55),Y(320),menu_done);
+            }else if(inside(p1,p2,350,250,215,70)){
+                OpenMenu(status_menu,200+status_filter,X(350),Y(320),menu_done);
+            }else if(inside(p1,p2,580,250,145,70)){
+                tiles=p1>=X(650);offset=0;selected=shelf_index(0);draw();
+            }else if(inside(p1,p2,720,LIST_TOP,35,LIST_H)){
+                int n=(p2-Y(LIST_TOP))*scroll_limit()/max(1,H(LIST_H));
+                offset=tiles?(n/2)*2:n;draw_shelf();update_shelf();
+            }else if(inside(p1,p2,55,LIST_TOP,660,770)){
+                int row=(p2-Y(LIST_TOP))/max(1,H(row_height()));
+                if(tiles)row=row*2+(p1>=X(390));
+                launch(shelf_index(offset+row));
+            }
+        } else if(inside(p1,p2,55,130,275,415)||inside(p1,p2,55,590,668,85))launch(0);
+        else if(inside(p1,p2,55,library_button_y(),668,80)){
+            library_view=1;offset=0;rebuild_shelf();selected=shelf_index(0);draw();
         }
     }
+
     if(type==EVT_EXIT){
-        ClearTimer(refresh);for(int i=0;i<4;i++){free(covers[i].bitmap);covers[i].bitmap=NULL;}
+        ClearTimer(refresh);ClearTimer(resume_book);for(int i=0;i<6;i++){free(covers[i].bitmap);covers[i].bitmap=NULL;}
         if(regular){CloseFont(regular);CloseFont(small);CloseFont(heading);CloseFont(titlefont);CloseFont(number);regular=NULL;}
     }
     return 0;

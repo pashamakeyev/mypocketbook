@@ -11,6 +11,17 @@ static int unhex(char *out,size_t cap,const char *hex){
         if(!v)return 0;out[i/2]=(char)v;
     }out[n/2]=0;return supported_path(out);
 }
+int ko_select_current(Library *l,const char *filename){
+    FILE *f=fopen(filename,"rb");if(!f)return 0;
+    char line[8194],path[4096];int ok=fgets(line,sizeof(line),f)!=NULL;
+    int extra=fgetc(f);fclose(f);if(!ok || extra!=EOF)return 0;
+    size_t n=strlen(line);if(n && line[n-1]=='\n')line[--n]=0;
+    if(!unhex(path,sizeof(path),line))return 0;
+    for(int i=0;i<l->count;i++)if(!strcmp(l->books[i].path,path)){
+        Book current=l->books[i];memmove(l->books+1,l->books,i*sizeof(Book));l->books[0]=current;return 1;
+    }
+    return 0;
+}
 /* Civil ordinal independent of DST and timezone offsets. */
 static long daynum(int y,int m,int d){y-=m<=2;int era=y/400;unsigned a=y-era*400,b=(153*(m+(m>2?-3:9))+2)/5+d-1;return era*146097L+a*365+a/4-a/100+b;}
 static long parsedate(const char *s){int y,m,d;char tail;static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};

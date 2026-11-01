@@ -26,3 +26,8 @@ cp "$mac_sdk/usr/include/zlib.h" "$mac_sdk/usr/include/zconf.h" work/inkview-610
 "$ZIG" objcopy --strip-all build/VerseShelf-unstripped.app build/VerseShelf.app
 file build/VerseShelf.app
 shasum -a 256 build/VerseShelf.app
+
+# Separate session is required: InkView tasks are identified by process group.
+"$ZIG" cc -target arm-linux-gnueabi.2.19 -mcpu=cortex_a8 -Os -Wall -Wextra -Werror integration/koreader-session.c -o build/koreader-session
+file build/koreader-session
+shasum -a 256 build/koreader-session

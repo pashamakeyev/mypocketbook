@@ -32,3 +32,7 @@ vendor/sqlite3.c: scripts/fetch_sqlite.py
 	python3 scripts/fetch_sqlite.py
 vendor/sqlite3.h: vendor/sqlite3.c
 	test -f $@
+
+.PHONY: sleep-test
+sleep-test:
+	$(LUA) tests/sleep_test.lua koreader/verseshelf.koplugin/verseshelf_sleep.lua

@@ -10,3 +10,7 @@ vendor/sqlite3.h
 *.sqlite3-shm
 *.tsv
 __pycache__/
+
+!integration/*.app
+!dist/*.app
+!dist/*.zip

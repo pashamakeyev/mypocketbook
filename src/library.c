@@ -50,6 +50,14 @@ int load_library(Library *l,const char *path) {
         b.opened=sqlite3_column_int64(s,6); l->books[l->count++]=b;
     }
     if(rc!=SQLITE_DONE && !l->truncated) goto fail;
+    sqlite3_finalize(s);s=NULL;
+    /* Optional firmware metadata: exact library insertion timestamp, never read/mtime. */
+    if(sqlite3_prepare_v2(db,"SELECT id,ts_added FROM books_impl",-1,&s,NULL)==SQLITE_OK){
+        while(sqlite3_step(s)==SQLITE_ROW){
+            long long id=sqlite3_column_int64(s,0),added=sqlite3_column_int64(s,1);
+            for(int i=0;i<l->count;i++)if(l->books[i].id==id)l->books[i].added=added>0?added:0;
+        }
+    }
     sqlite3_finalize(s); sqlite3_close(db); l->from_db=1; return 0;
 fail:
     snprintf(l->error,sizeof(l->error),"%s",db?sqlite3_errmsg(db):"No database");

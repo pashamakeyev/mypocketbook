@@ -33,6 +33,8 @@ end
 function Bridge:capture()
     if not self.ui.document or not allowed(self.ui.document.file) then return end
     local path = self.ui.document.file
+    self.current_path=path
+    atomic("current.txt",hex(path).."\n")
     if not self.records[path] then self:remember(path, os.time()) end
     local r = self.records[path]; if not r then return end
     local ds = self.ui.doc_settings
@@ -80,6 +82,9 @@ function Bridge:flush()
     local ok,err=pcall(function() self:capture();self:progress();self:statistics() end)
     if not ok then logger.warn("VerseShelf bridge export failed",err) end
     self.last_export=os.time()
+    if self.ui.document and (not self.last_sleep_export or os.time()-self.last_sleep_export>=60) then
+        self:exportSleep()
+    end
 end
 function Bridge:queue(force)
     if self.pending then return end
@@ -88,17 +93,109 @@ function Bridge:queue(force)
     -- Runs after other handlers (notably statistics:onSaveSettings/insertDB).
     UIManager:nextTick(function() self:flush() end)
 end
+-- Instance-local override: ReaderUI and FileManager both already dispatch Home.
+-- Long presses remain assigned to the firmware task manager.
+function Bridge:installHome()
+    if not require("device"):isPocketBook() then return end
+    local ffi = require("ffi")
+    ffi.cdef[[
+        int OpenTask(const char *path, int argc, const char * const* argv, int flags);
+        int FindTaskByAppName(const char *name);
+        int SetActiveTask(int task, int subtask);
+    ]]
+    local inkview = require("ffi/inkview")
+    self.ui.onHome = function()
+        if self.home_pending then return true end
+        self.home_pending = true
+        UIManager:nextTick(function()
+            local ok, err = pcall(function()
+                -- SaveSettings flushes the statistics plugin before our SQL snapshot.
+                if self.ui.document then self.ui:saveSettings() end
+                self:flush()
+                local path = "/mnt/ext1/applications/VerseShelf.app"
+                assert(lfs.attributes(path, "mode") == "file", "VerseShelf.app not found")
+                local task = inkview.FindTaskByAppName(path)
+                logger.info("VerseShelf Home: target task", task)
+                if task > 0 then
+                    local result = inkview.SetActiveTask(task, 0)
+                    logger.info("VerseShelf Home: SetActiveTask", result)
+                else
+                    -- SDK TASK_MAKEACTIVE = 1 << 7. Zero flags may leave a task in background.
+                    local result = inkview.OpenTask(path, 0, nil, 128)
+                    logger.info("VerseShelf Home: OpenTask", result)
+                    assert(result >= 0, "OpenTask failed")
+                end
+                -- EVT_BACKGROUND/EVT_HIDE triggers KOReader Suspend, pausing stats.
+            end)
+            self.home_pending = false
+            if not ok then
+                logger.warn("VerseShelf Home failed", err)
+                UIManager:show(require("ui/widget/infomessage"):new{
+                    text = "Не удалось открыть VerseShelf. Удерживайте Домой для диспетчера задач.",
+                })
+            end
+        end)
+        return true
+    end
+end
 function Bridge:init()
     lfs.mkdir(ROOT);self.records={};self.book_opened=os.time()
+    self:installHome()
+    if lfs.attributes(ROOT.."/enable-firmware-sleep","mode") and not lfs.attributes(ROOT.."/integration-v2","mode") then
+        local ok,err=pcall(function()
+            require("device"):associateFileExtensions({epub=true,fb2=true})
+            local marker=assert(io.open(ROOT.."/integration-v2","wb"));marker:write("2\n");marker:close()
+        end)
+        if not ok then logger.warn("VerseShelf reader association failed",err) end
+    end
     for _,entry in ipairs(ReadHistory.hist or {}) do self:remember(entry.file,entry.time) end
     self:queue(true)
 end
-function Bridge:onReaderReady() self.book_opened=os.time();self:queue(true) end
+function Bridge:persistCurrent()
+    local path=self.ui.document and self.ui.document.file
+    if not allowed(path) then return end
+    atomic("current.txt",hex(path).."\n")
+    if not lfs.attributes(ROOT.."/enable-firmware-sleep","mode") then return end
+    -- CURRENTBOOK_SAVE is defined by InkView; the runtime counterpart /tmp/.current
+    -- is written as a plain exact path by PocketBook:notifyBookState.
+    local target="/mnt/ext1/system/state/current"
+    local f=assert(io.open(target..".verseshelf-tmp","wb"));assert(f:write(path));assert(f:close())
+    assert(os.rename(target..".verseshelf-tmp",target))
+    if G_reader_settings then G_reader_settings:saveSetting("lastfile",path);G_reader_settings:saveSetting("start_with","last");G_reader_settings:flush() end
+end
+function Bridge:onReaderReady()
+    self.book_opened=os.time();self.last_sleep_export=nil
+    local current_ok,current_err=pcall(self.persistCurrent,self)
+    if not current_ok then logger.warn("VerseShelf current-book save failed",current_err) end
+    if lfs.attributes(ROOT.."/enable-firmware-sleep","mode") and self.ui.document and allowed(self.ui.document.file) then
+        local ok,err=pcall(function()
+            local ffi=require("ffi");ffi.cdef[[void AddLastOpen(const char *path);]]
+            require("ffi/inkview").AddLastOpen(self.ui.document.file)
+        end)
+        if not ok then logger.warn("VerseShelf last-open registration failed",err) end
+    end
+    self:queue(true)
+end
 function Bridge:onPageUpdate() self:queue(false) end
 function Bridge:onPosUpdate() self:queue(false) end
 function Bridge:onSaveSettings() self:queue(true) end
-function Bridge:onResume() self:queue(true) end
-function Bridge:onSuspend() self:onCloseDocument() end
+function Bridge:onResume()
+    if self.sleep_widget then require("verseshelf_sleep").close(self) end
+    self:queue(true)
+end
+function Bridge:exportSleep()
+    if not lfs.attributes(ROOT.."/enable-firmware-sleep","mode") then return end
+    local ok,err=pcall(function()require("verseshelf_sleep").export(self)end)
+    if ok then self.last_sleep_export=os.time()
+    else logger.warn("VerseShelf firmware sleep export failed",err) end
+end
+function Bridge:onSuspend()
+    self:onCloseDocument()
+    local ok,err=pcall(self.persistCurrent,self)
+    if not ok then logger.warn("VerseShelf current-book save failed",err) end
+    -- Firmware owns lock-screen painting. Export before the next first-lock load.
+    self:flush();if self.ui.document then self:exportSleep() end
+end
 function Bridge:onCloseDocument()
     -- Preserve progress before ReaderUI releases its document. Deferred SQL sees the final statistics flush.
     local ok,err=pcall(function() self:capture();self:progress() end)
