@@ -16,6 +16,7 @@ local ROOT = "/mnt/ext1/system/verseshelf"
 local function allowed(path)
     return type(path) == "string" and #path < 4096 and not path:find("/../", 1, true)
         and (path:sub(1,10) == "/mnt/ext1/" or path:sub(1,10) == "/mnt/ext2/")
+        and not path:find("/applications/koreader/yaknigi/",1,true)
         and (path:lower():match("%.epub$") or path:lower():match("%.fb2$"))
 end
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
@@ -143,11 +144,43 @@ function Bridge:installHome()
         int SetActiveTask(int task, int subtask);
     ]]
     local inkview = require("ffi/inkview")
+    -- Full-screen YaKnigi widgets sit above ReaderUI/FileManager. KOReader
+    -- forwards unhandled keys only to active_widgets under that window.
+    local ui=self.ui
+    if ui.active_widgets and not self.yaknigi_home then
+        self.yaknigi_home={handleEvent=function(_,event)
+            if event.handler~="onKeyPress" then return end
+            local key=event.args[1]
+            if not key or not key:match({"Home"}) then return end
+            local top=UIManager:getTopmostVisibleWidget()
+            if not top or not (top.name or ""):match("^Yaknigi") then return end
+            if self.home_pending then return true end
+            -- Close client overlays before switching so a local book opened
+            -- afterwards is not hidden behind the old library.
+            self.close_yaknigi=true
+            return ui:onHome()
+        end}
+        table.insert(ui.active_widgets,self.yaknigi_home)
+    end
     self.ui.onHome = function()
         if self.home_pending then return true end
         self.home_pending = true
         UIManager:nextTick(function()
             local ok, err = pcall(function()
+                if self.close_yaknigi then
+                    self.close_yaknigi=nil
+                    local top=UIManager:getTopmostVisibleWidget()
+                    while top and (top.name or ""):match("^Yaknigi") do
+                        if top.name=="YaknigiLibrary" and top.close_callback then
+                            top.close_callback()
+                            break
+                        end
+                        UIManager:close(top)
+                        local next_top=UIManager:getTopmostVisibleWidget()
+                        if next_top==top then break end
+                        top=next_top
+                    end
+                end
                 -- SaveSettings flushes the statistics plugin before our SQL snapshot.
                 if self.ui.document then self.ui:saveSettings() end
                 self:flush()
@@ -177,9 +210,27 @@ function Bridge:installHome()
         return true
     end
 end
+-- A single, expiring action. No account information passes through VerseShelf.
+function Bridge:openYaknigiIfRequested()
+    local path=ROOT.."/yaknigi.request"
+    local f=io.open(path,"r")
+    if not f then return end
+    local issued=tonumber(f:read(24))
+    f:close()
+    if not os.remove(path) or not issued or math.abs(os.time()-issued)>45 then return end
+    UIManager:nextTick(function()
+        local client=self.ui.yaknigi
+        if not client or not pcall(function() client:showLibrary() end) then
+            UIManager:show(require("ui/widget/infomessage"):new{
+                text="Яндекс Книги недоступны. Проверьте плагин yaknigi и перезапустите KOReader.",
+            })
+        end
+    end)
+end
 function Bridge:init()
     lfs.mkdir(ROOT);self.records={};self.book_opened=os.time()
     self:installHome()
+    if not self.ui.document then self:openYaknigiIfRequested() end
     if lfs.attributes(ROOT.."/enable-firmware-sleep","mode") and not lfs.attributes(ROOT.."/integration-v2","mode") then
         local ok,err=pcall(function()
             require("device"):associateFileExtensions({epub=true,fb2=true})
@@ -235,6 +286,7 @@ function Bridge:shortAuthor()
     doc:setAltDocumentProp("authors",initial..". "..last)
 end
 function Bridge:onReaderReady()
+    self:openYaknigiIfRequested()
     pcall(self.shortAuthor,self)
     local restarted,reason=pcall(self.restartIfRequested,self)
     if not restarted then logger.warn("VerseShelf restart failed",reason) end
@@ -264,6 +316,7 @@ function Bridge:onSaveSettings() self:queue(true) end
 function Bridge:onResume()
     if self.link_back then self.link_back.paused=false;self.link_back:queue()end
     if self.sleep_widget then require("verseshelf_sleep").close(self) end
+    self:openYaknigiIfRequested()
     self:queue(true)
 end
 function Bridge:exportSleep()

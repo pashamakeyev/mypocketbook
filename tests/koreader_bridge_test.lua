@@ -38,7 +38,7 @@ end
 local defaults={}
 G_reader_settings={saveSetting=function(_,key,value)defaults[key]=value end,flush=function()end}
 local B=dofile(arg[1])
-B.ui={document={file=book,getPageCount=function()return 100 end},doc_settings={readSetting=function(_,key)return data[key]end},
+B.ui={active_widgets={},document={file=book,getPageCount=function()return 100 end},doc_settings={readSetting=function(_,key)return data[key]end},
  view={footer={percent_finished=0.5}},getCurrentPage=function()return 50 end}
 local function drain()local q=queued;queued={};for _,f in ipairs(q)do f()end end
 B.ui.saveSettings=function()saved=saved+1 end
@@ -85,4 +85,42 @@ os.remove=function()return true end
 B:restartIfRequested();assert(jumped==0)
 issued=now;requested=book.."x";B:restartIfRequested();assert(jumped==0)
 requested=book;B:restartIfRequested();assert(jumped==1 and data.summary.status=="reading")
+local marker,opens=nil,0
+local key="/mnt/ext1/system/verseshelf/yaknigi.request"
+io.open=function(path,mode)
+ if path~=key then return open_before(path,mode) end
+ if marker then return {read=function()return marker end,close=function()end} end
+end
+os.remove=function(path)assert(path==key);marker=nil;return true end
+B.ui.yaknigi={showLibrary=function()opens=opens+1 end}
+marker=tostring(now);B:onResume();B:onResume();drain();assert(opens==1 and marker==nil)
+for _,v in ipairs({"bogus",tostring(now-50),tostring(now+50)}) do
+ marker=v;B:openYaknigiIfRequested();drain();assert(opens==1 and marker==nil)
+end
+local n=notices
+B.ui.yaknigi=nil;marker=tostring(now);B:openYaknigiIfRequested();drain();assert(notices==n+1)
+local manager=require("ui/uimanager")
+local stack={}
+manager.getTopmostVisibleWidget=function()return stack[#stack] end
+manager.close=function(_,widget)assert(widget==table.remove(stack))end
+local closed=0
+local function library()
+ return {name="YaknigiLibrary",close_callback=function()table.remove(stack);closed=closed+1 end}
+end
+local listener=assert(B.ui.active_widgets[1])
+local function press(name,kind)
+ return listener:handleEvent{handler=kind or "onKeyPress",args={{match=function(_,s)return s[1]==name end}}}
+end
+task_id=3380
+local start=activated
+stack={{name="ReaderUI"}}
+assert(not press("Home"))
+stack[2]=library()
+assert(not press("LPgFwd") and not press("Home","onKeyRepeat"))
+assert(press("Home") and press("Home"));drain()
+assert(closed==1 and activated==start+1 and #stack==1)
+stack[2]=library();stack[3]={name="YaknigiBookCard"}
+assert(press("Home"));drain()
+assert(closed==2 and activated==start+2 and #stack==1)
+print("YaKnigi Home tests passed")
 print("KOReader bridge tests passed (lifecycle, progress, saved SQL stats, atomic export, Unicode path, throttling)")

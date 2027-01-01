@@ -12,5 +12,6 @@ footer.ui.statistics={avg_time=30,book_read_pages=5}
 assert(footer:getChapterProgress()=='Гл. 7 стр. ≈4 мин · 20%')
 assert(footer:getChapterProgress(true,101)==101/500)
 assert(M.apply(bridge) and footer.getChapterProgress==wrapped)
+assert(M.apply{ui={view={footer=footer}}})
 assert(not M.apply{ui={}})
 print('Reading panels tests passed: remaining/total chapter, last chapter, bounds, percentages preserved, idempotence')

@@ -12,9 +12,10 @@ function Sleep.build(bridge)
     local w,h=Screen:getWidth(),Screen:getHeight()
     local function x(n)return math.floor(n*w/784)end
     local function y(n)return math.floor(n*h/1200)end
+    local function scale(n)return math.min(x(n),y(n))end
     local children={}
     local function label(text,xx,yy,ww,size,max_height)
-        local v=TextBox:new{text=tostring(text or ""),width=x(ww),face=Font:getFace("cfont",math.max(16,x(size))),alignment="left",height=max_height and y(max_height) or nil,height_adjust=max_height~=nil}
+        local v=TextBox:new{text=tostring(text or ""),width=x(ww),face=Font:getFace("cfont",math.max(14,scale(size))),alignment=yy>=870 and "center" or "left",height=max_height and y(max_height) or nil,height_adjust=max_height~=nil}
         children[#children+1]={v=v,x=x(xx),y=y(yy)}
         return v
     end
@@ -22,7 +23,7 @@ function Sleep.build(bridge)
     label("СЕЙЧАС ЧИТАЮ",55,55,650,23)
     local title=label(props.display_title or props.title or "Текущая книга",345,135,350,30,180)
     local author_top=135+title:getSize().h*1200/h+16
-    label(props.authors or props.author or "",345,author_top,350,25,100)
+    label(props.authors or props.author or "",345,author_top,350,27,100)
     local record=bridge.records[bridge.ui.document.file] or {}
     label("ПРОГРЕСС",55,600,320,23)
     label(record.basis and record.basis>=0 and (math.floor(record.basis/100).."% прочитано") or "Прогресс неизвестен",400,598,310,30)
@@ -39,16 +40,16 @@ function Sleep.build(bridge)
     while days[os.date("%Y-%m-%d",now)]do streak=streak+1;now=now-86400 end
     for _,r in pairs(bridge.records)do if r.complete==1 then completed=completed+1 end end
     label("СТАТИСТИКА ЧТЕНИЯ",55,790,650,23)
-    label(page_counts[day] and (page_counts[day].." стр.") or (math.floor(today/60).." мин"),55,870,212,42);label(streak,310,870,180,42);label(completed,555,870,160,42)
-    label("Сегодня",55,955,212,23);label("Серия дней",285,955,212,23);label("Прочитано",520,955,212,23)
-    label(string.format("Всего %d ч %02d мин",math.floor(total/3600),math.floor(total/60)%60),55,1060,650,25)
+    label(page_counts[day] and (page_counts[day].." стр.") or (math.floor(today/60).." мин"),55,870,212,48);label(streak,283,870,212,48);label(completed,511,870,212,48)
+    label("Сегодня",55,955,212,23);label("Дней подряд",283,955,212,23);label("Прочитано",511,955,212,23)
+    label(string.format("Всего %d ч %02d мин",math.floor(total/3600),math.floor(total/60)%60),55,1060,650,27)
     local widget=WidgetContainer:new{dimen=require("ui/geometry"):new{w=w,h=h},modal=true}
     function widget:paintTo(bb,xx,yy)
         bb:paintRect(xx,yy,w,h,BB.COLOR_WHITE)
         for _,box in ipairs({{32,32,720,520},{32,580,720,145},{32,755,720,390}})do
-            bb:paintBorder(xx+x(box[1]),yy+y(box[2]),x(box[3]),y(box[4]),math.max(1,x(2)),BB.COLOR_BLACK,x(24))
+            bb:paintBorder(xx+x(box[1]),yy+y(box[2]),x(box[3]),y(box[4]),math.max(1,x(2)),BB.COLOR_BLACK,scale(24))
         end
-        bb:paintBorder(xx+x(55),yy+y(680),x(668),y(10),1,BB.COLOR_BLACK,x(4))
+        bb:paintBorder(xx+x(55),yy+y(680),x(668),y(10),1,BB.COLOR_BLACK,scale(5))
         if record.basis and record.basis>0 then bb:paintRect(xx+x(55),yy+y(680),math.max(1,x(668*math.min(record.basis,10000)/10000)),y(10),BB.COLOR_BLACK)end
         for _,c in ipairs(children)do c.v:paintTo(bb,xx+c.x,yy+c.y)end
     end

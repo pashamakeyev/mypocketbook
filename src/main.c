@@ -38,7 +38,10 @@ static int top_inset, touch_x, touch_y, list_touch;
 static int Y(int v){return top_inset+v*(height-top_inset)/1200;}
 static int H(int v){return v*(height-top_inset)/1200;}
 static int shelf[1000], shelf_count, scroll_updates;
-static int library_button_y(void){return 1070-(36000+(height-top_inset)/2)/(height-top_inset);}
+enum { CONTROL_H=60, CONTROL_R=10, ACTION_H=80, ACTION_R=14, FOOT_Y=1048 };
+static int has_yaknigi, returning_home, touch_active;
+#define YA_REQUEST ROOT "yaknigi.request"
+#define YA_PLUGIN "/mnt/ext1/applications/koreader/plugins/yaknigi.koplugin/main.lua"
 static unsigned letter(const unsigned char **p){
     unsigned c=*(*p)++;
     if(c>=0xc0 && c<0xe0 && **p){c=((c&31)<<6)|(*(*p)++&63);}
@@ -141,10 +144,38 @@ static void roundrect(int x,int y,int w,int h,int r,int color){
         FillArea(x+r-dx,y+h-1-i,w-2*r+2*dx,1,color);
     }
 }
+static void control(int x,int y,int w,int h,int r,int active){
+    roundrect(x,y,w,h,r,active?ink:muted);
+    if(!active)roundrect(x+2,y+2,w-4,h-4,r-2,panel);
+}
 static void choice(int x,int y,int w,const char *label,int active){
-    if(active)area(x,y,w,60,ink);
-    else DrawRect(X(x),Y(y),X(w),H(60),muted);
+    control(x,y,w,CONTROL_H,CONTROL_R,active);
     text(x+6,y+14,w-12,40,label,small,active?panel:ink,ALIGN_CENTER);
+}
+static void button(int x,int y,int w,const char *label,int active){
+    control(x,y,w,ACTION_H,ACTION_R,active);
+    text(x+8,y+20,w-16,48,label,regular,active?panel:ink,ALIGN_CENTER);
+}
+enum { LEFTWARD, RIGHTWARD, UPWARD, DOWNWARD };
+static void chevron(int x,int y,int dir){
+    for(int i=-10;i<=10;i++){
+        int d=(5-abs(i))*(dir==LEFTWARD||dir==UPWARD?-1:1);
+        if(dir<=RIGHTWARD)area(x+d-2,y+i,5,3,ink);
+        else area(x+i,y+d-2,3,5,ink);
+    }
+}
+static void back_label(const char *label){
+    chevron(64,76,LEFTWARD);
+    text(88,55,137,60,label,regular,ink,ALIGN_LEFT);
+}
+static void dropdown(int x,int w,const char *label){
+    control(x,207,w,CONTROL_H,CONTROL_R,0);
+    text(x+5,221,w-39,40,label,small,ink,ALIGN_CENTER);
+    chevron(x+w-21,236,DOWNWARD);
+}
+static void progress_bar(int x,int y,int w,int pct){
+    roundrect(x,y,w,10,5,rule);
+    if(pct>0)roundrect(x,y,max(10,w*(pct>100?100:pct)/100),10,5,ink);
 }
 static void view_icon(int x,int mode){
     int fg=tiles==mode?panel:ink;
@@ -300,8 +331,8 @@ static void draw_shelf(void){
         if(group_listing){
             Group *g=&groups[offset+r];
             text(55,y+24,535,73,group_label(g->key),regular,ink,ALIGN_LEFT);
-            snprintf(line,sizeof line,"%d  ›",g->count);
-            text(600,y+30,110,50,line,regular,ink,ALIGN_RIGHT);
+            snprintf(line,sizeof line,"%d",g->count);
+            text(585,y+30,95,50,line,regular,ink,ALIGN_RIGHT);chevron(705,y+50,RIGHTWARD);
             area(55,y+rh-2,660,2,rule);
         }else{
             int i=shelf_index(offset+r);
@@ -320,7 +351,8 @@ static void draw_shelf(void){
     snprintf(line,sizeof line,"%d–%d из %d",shelf_count?offset+1:0,end,shelf_count);
     text(55,1138,235,42,line,small,muted,ALIGN_LEFT);
     if(!group_listing)text(275,1138,275,42,"Удержать → меню",small,muted,ALIGN_CENTER);
-    choice(566,1123,70,"↑",0);choice(652,1123,70,"↓",0);
+    choice(566,1123,70,"",0);choice(652,1123,70,"",0);
+    chevron(601,1153,UPWARD);chevron(687,1153,DOWNWARD);
 }
 static void scroll_shelf(int rows){
     int prev=offset;position(offset+rows*columns());
@@ -373,7 +405,7 @@ static void draw_sleep(void){
     char info[160];
     if(pct>=0)snprintf(info,sizeof(info),"%d%% прочитано",pct);else snprintf(info,sizeof(info),"Прогресс неизвестен");
     text(400,598,310,55,info,titlefont,ink,ALIGN_LEFT);
-    roundrect(55,680,668,10,4,rule);if(pct>0)roundrect(55,680,max(8,668*pct/100),10,4,ink);
+    progress_bar(55,680,668,pct);
     text(55,790,650,42,"СТАТИСТИКА ЧТЕНИЯ",small,muted,ALIGN_LEFT);
     char today[48],streak[48],done[48];
     if(ko.stats_ready){if(ko.has_pages)snprintf(today,sizeof(today),"%d стр.",ko.today_pages);else snprintf(today,sizeof(today),"%lld мин",ko.today_seconds/60);snprintf(streak,sizeof(streak),"%d",ko.streak);}
@@ -465,12 +497,11 @@ static imenu actions[]={
     {ITEM_ACTIVE,508,"Начать заново…",NULL},{0,0,NULL,NULL}};
 static void activity(void){
     char s[200];time_t now=time(NULL);struct tm d=*localtime(&now);
-    text(55,55,190,60,"‹ Назад",regular,ink,ALIGN_LEFT);
+    back_label("Назад");
     text(240,55,475,60,"Активность",titlefont,ink,ALIGN_LEFT);
     snprintf(s,sizeof s,"Дней чтения в %d году   %d / %d",1900+d.tm_year,ko.year_days,goal);
     text(55,170,668,58,s,regular,ink,ALIGN_LEFT);
-    int bar=ko.year_days*668/goal;
-    area(55,235,668,9,rule);area(55,235,bar>668?668:bar,9,ink);
+    progress_bar(55,235,668,(ko.year_days*100+goal-1)/goal);
     choice(55,290,668,"Изменить цель",0);
     text(55,414,668,50,"Последние 28 дней",titlefont,ink,ALIGN_LEFT);
     for(int i=0;i<28;i++){
@@ -486,11 +517,12 @@ static void activity(void){
 }
 static void book_info(int i){
     Book *b=&library.books[i];char s[768];
-    text(55,55,200,60,"‹ Назад",regular,ink,ALIGN_LEFT);
-    text(510,55,212,60,"Действия ▾",regular,ink,ALIGN_RIGHT);
-    cover(0,i,55,140,187,294);
+    back_label("Назад");
+    text(510,55,176,60,"Действия",regular,ink,ALIGN_RIGHT);chevron(708,76,DOWNWARD);
+    shelf_cover(0,i,55,140,187,294,0);
     text(273,140,445,145,b->title,titlefont,ink,ALIGN_LEFT);
-    text(273,299,445,110,b->author,regular,muted,ALIGN_LEFT);
+    int th=TextRectHeight(X(445),b->title,ALIGN_LEFT|VALIGN_TOP);
+    text(273,153+(th>H(145)?145:th*1200/height),445,110,*b->author?b->author:"Автор не указан",regular,muted,ALIGN_LEFT);
     int p=progress(b);
     snprintf(s,sizeof s,"%s",labels[states[i]]);
     if(p>=0)snprintf(s+strlen(s),sizeof(s)-strlen(s),"   ·   %d%%",p);
@@ -513,7 +545,7 @@ static void book_info(int i){
         fclose(times);
     }
     text(55,681,668,337,*b->description?b->description:"В метаданных пока нет аннотации.",regular,ink,ALIGN_LEFT);
-    choice(55,1060,668,"Читать",1);
+    button(55,FOOT_Y,668,"Читать",1);
 }
 static void draw(void){
     width=ScreenWidth();height=ScreenHeight();top_inset=0;fonts();
@@ -524,7 +556,7 @@ static void draw(void){
     if(sleeping){draw_sleep();if(!capture_only)FullUpdate();return;}
     if(calendar){activity();FullUpdate();return;}
     if(detail>=0 && detail<library.count){book_info(detail);FullUpdate();return;}
-    if(settings)text(55,51,610,70,"VerseShelf 0.5.0",titlefont,ink,ALIGN_LEFT);
+    if(settings)text(55,51,610,70,"VerseShelf 0.6.0",titlefont,ink,ALIGN_LEFT);
     if(!sleeping)text(560,59,180,55,settings?"Закрыть":"Настройки",small,ink,ALIGN_CENTER);
     if(settings && !sleeping){
         int finished=0,opened=0;char s[512];
@@ -533,23 +565,22 @@ static void draw(void){
         text(55,180,660,200,s,regular,ink,ALIGN_LEFT);
         text(55,410,660,250,"Прогресс и время — из KOReader.\nДанные обновляются после сохранения.\nСерия включает сегодня или вчера.\nВремя учитывается по дню начала страницы.",regular,muted,ALIGN_LEFT);
         text(55,700,660,120,ko.stats_ready?"Источник статистики: KOReader\nДля свежих данных сохраните и закройте книгу.":"Данных KOReader пока нет.\nПолностью перезапустите KOReader,\nпрочитайте и закройте книгу.",regular,muted,ALIGN_LEFT);
-        roundrect(55,885,668,65,32,ink);text(65,896,648,48,"Обновить библиотеку",regular,panel,ALIGN_CENTER);
-        text(55,1020,668,55,"Закрыть приложение",regular,muted,ALIGN_CENTER);
+        button(55,885,668,"Обновить библиотеку",1);
+        button(55,FOOT_Y,668,"Закрыть приложение",0);
         FullUpdate();return;
     }
     if(library_view && !sleeping){
-        text(55,60,170,55,group_active?"‹ Группы":"‹ Назад",regular,ink,ALIGN_LEFT);
-        const char *caption=group_active?group_label(group_key):group_mode==1?"Авторы ▾":group_mode==2?"Серии ▾":group_mode==3?"Подборки ▾":"По книгам ▾";
-        text(230,55,320,70,caption,titlefont,ink,ALIGN_LEFT);
-        DrawRect(X(55),Y(132),X(668),H(65),ink);
+        back_label(group_active?"Группы":"Назад");
+        const char *caption=group_active?group_label(group_key):group_mode==1?"Авторы":group_mode==2?"Серии":group_mode==3?"Подборки":"По книгам";
+        text(230,55,280,54,caption,titlefont,ink,ALIGN_LEFT);chevron(530,76,DOWNWARD);
+        control(55,132,668,CONTROL_H,CONTROL_R,0);
         char search_label[320];
         snprintf(search_label,sizeof(search_label),"Поиск: %s",query[0]?query:"книга, автор или серия");
         text(70,145,560,45,search_label,small,ink,ALIGN_LEFT);
         if(query[0])text(650,145,60,45,"×",regular,ink,ALIGN_CENTER);
         if(group_listing)text(55,220,230,42,"По алфавиту",small,muted,ALIGN_LEFT);
-        else choice(55,207,244,sort_series?"Номер в серии ▾":sort_name==2?"Недавние ▾":sort_name?"Название ▾":status_filter==PLAN?"По очереди ▾":"Сначала новые ▾",0);
-        char filter[96];snprintf(filter,sizeof filter,"%s ▾",labels[status_filter]);
-        choice(313,207,193,filter,0);
+        else dropdown(55,244,sort_series?"Номер в серии":sort_name==2?"Недавние":sort_name?"Название":status_filter==PLAN?"По очереди":"Сначала новые");
+        dropdown(313,193,labels[status_filter]);
         if(!group_listing)for(int i=0;i<3;i++)view_icon(526+68*i,i);
         draw_shelf();FullUpdate();return;
     }
@@ -559,7 +590,7 @@ static void draw(void){
     text(336,62,205,42,clock,small,muted,ALIGN_CENTER);
     if(library.count){
         Book *b=&library.books[0];char info[160];int pct=progress(b);
-        cover(0,0,55,130,275,415);
+        shelf_cover(0,0,55,130,275,415,0);
         text(360,140,365,132,b->title,titlefont,ink,ALIGN_LEFT);
         int th=TextRectHeight(X(365),b->title,ALIGN_LEFT|VALIGN_TOP);
         text(360,153+(th>H(132)?132:th*1200/height),365,85,b->author[0]?b->author:"Автор не указан",regular,muted,ALIGN_LEFT);
@@ -579,10 +610,8 @@ static void draw(void){
             fclose(est);
         }
         text(360,450,365,48,info,regular,ink,ALIGN_LEFT);
-        roundrect(360,515,365,10,5,rule);
-        if(pct>0)roundrect(360,515,max(10,365*pct/100),10,5,muted);
-        if(!sleeping)roundrect(55,590,668,85,25,ink);
-        if(!sleeping)text(65,612,648,50,"Продолжить чтение",regular,panel,ALIGN_CENTER);
+        progress_bar(360,515,365,pct);
+        button(55,590,668,"Продолжить чтение",1);
     }else text(55,200,668,200,"Добавьте FB2/EPUB в библиотеку",regular,muted,ALIGN_LEFT);
     int rec=1;
     for(int i=1;i<library.count && rec<=2;i++)if(library.books[i].opened){
@@ -596,20 +625,22 @@ static void draw(void){
     text(283,775,212,70,streak,number,ink,ALIGN_CENTER);
     text(511,775,212,70,done,number,ink,ALIGN_CENTER);
     text(55,855,212,44,"Сегодня",small,muted,ALIGN_CENTER);
-    text(283,855,212,44,"Серия дней",small,muted,ALIGN_CENTER);
+    text(283,855,212,44,"Дней подряд",small,muted,ALIGN_CENTER);
     text(511,855,212,44,"Прочитано",small,muted,ALIGN_CENTER);
     char total[128];
     if(ko.stats_ready){
-        snprintf(total,sizeof total,"%lld ч %02lld мин   ·   Календарь ›",ko.total_seconds/3600,ko.total_seconds/60%60);
+        snprintf(total,sizeof total,"%lld ч %02lld мин   ·   Календарь",ko.total_seconds/3600,ko.total_seconds/60%60);
         long long peak=1;
         for(int i=0;i<7;i++)if(ko.daily[i]>peak)peak=ko.daily[i];
         for(int i=0;i<7;i++){
             int h=3+(int)(60.0*ko.daily[6-i]/peak);
             area(55+i*37,995-h,29,h,h==3?rule:ink);
         }
-    }else snprintf(total,sizeof total,"Календарь чтения ›");
-    text(316,949,407,50,total,small,ink,ALIGN_RIGHT);
-    choice(55,library_button_y()+18,668,"Библиотека",0);
+    }else snprintf(total,sizeof total,"Календарь чтения");
+    text(306,949,382,50,total,small,ink,ALIGN_RIGHT);chevron(711,966,RIGHTWARD);
+    has_yaknigi=access(YA_PLUGIN,R_OK)==0;
+    button(55,FOOT_Y,has_yaknigi?325:668,"Библиотека",0);
+    if(has_yaknigi)button(398,FOOT_Y,325,"Яндекс Книги",0);
     if(!capture_only)FullUpdate();
 }
 static void le32(unsigned char *p,unsigned v){for(int i=0;i<4;i++)p[i]=(unsigned char)(v>>(8*i));}
@@ -668,9 +699,33 @@ static void launch(int i){
     int task=0;
     int handoff=ko_running_request(library.books[i].path,"/tmp/koreader.pid","/proc","/tmp/.koreader.open",&task);
     if(handoff<0){Message(ICON_WARNING,"VerseShelf","Не удалось передать книгу KOReader",3000);return;}
-    if(handoff>0){SetActiveTask(task,0);return;}
+    returning_home=1;
+    if(handoff>0){
+        if(SetActiveTask(task,0)<0){
+            returning_home=0;unlink("/tmp/.koreader.open");
+            Message(ICON_WARNING,"VerseShelf","Не удалось переключиться в KOReader",2500);
+        }
+        return;
+    }
     const char *args[]={library.books[i].path};
-    if(OpenTask(reader,1,args,TASK_MAKEACTIVE)<0)Message(ICON_WARNING,"VerseShelf","Не удалось запустить KOReader",3000);
+    if(OpenTask(reader,1,args,TASK_MAKEACTIVE)<0){
+        returning_home=0;Message(ICON_WARNING,"VerseShelf","Не удалось запустить KOReader",3000);
+    }
+}
+static void open_yaknigi(void){
+    const char *reader="/mnt/ext1/applications/koreader.app";
+    if(access(reader,X_OK)||access(YA_PLUGIN,R_OK)){
+        Message(ICON_WARNING,"VerseShelf","Проверьте установку KOReader и Яндекс Книг",3000);return;
+    }
+    char stamp[32];snprintf(stamp,sizeof stamp,"%lld",(long long)time(NULL));
+    if(!ko_write_request(YA_REQUEST,stamp)){
+        Message(ICON_WARNING,"VerseShelf","Не удалось передать запрос",3000);return;
+    }
+    int task=ko_task("/tmp/koreader.pid","/proc");
+    if(task && SetActiveTask(task,0)>=0)return;
+    if(OpenTask(reader,0,NULL,TASK_MAKEACTIVE)<0){
+        unlink(YA_REQUEST);Message(ICON_WARNING,"VerseShelf","Не удалось открыть KOReader",3000);
+    }
 }
 static void resume_book(void){if(library.count)launch(0);}
 static int inside(int px,int py,int x,int y,int w,int h){return px>=X(x)&&px<X(x+w)&&py>=Y(y)&&py<Y(y+h);}
@@ -690,11 +745,34 @@ static int cell(int x,int y){
     while(col+1<c && x>=X(SHELF_X+(col+1)*(SHELF_WIDTH/c)))col++;
     int pos=offset+r*c+col;return pos<shelf_count?pos:-1;
 }
+static void home_screen(void){
+    returning_home=library_view=calendar=settings=group_active=0;
+    detail=-1;
+    touch_active=list_touch=0;
+}
 static int handler(int type,int x,int y){
+    static int home_pressed;
+    if(x==IV_KEY_HOME){
+        if(type==EVT_KEYPRESS)home_pressed=1;
+        if(type==EVT_KEYREPEAT)home_pressed=0;
+        if(type==EVT_KEYRELEASE && home_pressed){
+            home_pressed=0;
+            if(!y){home_screen();draw();}
+            return 0;
+        }
+    }
     if(type==EVT_INIT){SetPanelType(PANEL_DISABLED);SetOrientation(0);}
     if(type==EVT_ORIENTATION){SetOrientation(0);draw();}
     if(type==EVT_HIDE && get_keylock()){sleeping=1;draw();}
-    if(type==EVT_SHOW || type==EVT_ACTIVATE){
+    if(type==EVT_BACKGROUND || type==EVT_HIDE){
+        home_pressed=touch_active=list_touch=0;
+        ClearTimer(refresh);ClearTimer(resume_book);
+    }
+    /* InkView may restore a cached frame and send only FOREGROUND. Never
+       interpret the release that brought us back as a tap on the shelf. */
+    if(type==EVT_SHOW || type==EVT_ACTIVATE || type==EVT_FOREGROUND){
+        touch_active=list_touch=0;
+        if(returning_home)home_screen();
         int waking=sleeping;sleeping=0;
         if(waking)SetWeakTimer("verseshelf-wake-reader",resume_book,300);
         SetWeakTimer("verseshelf-refresh",refresh,80);
@@ -709,14 +787,16 @@ static int handler(int type,int x,int y){
             scroll_shelf((x==IV_KEY_NEXT?1:-1)*visible()/columns());
     }
     if(type==EVT_POINTERDOWN){
-        held=0;touch_x=x;touch_y=y;list_touch=shelf_open&&inside(x,y,40,LIST_TOP,720,LIST_H);
+        touch_active=1;held=0;touch_x=x;touch_y=y;list_touch=shelf_open&&inside(x,y,40,LIST_TOP,720,LIST_H);
     }
-    if(type==EVT_POINTERCANCEL){held=1;list_touch=0;}
+    if(type==EVT_POINTERCANCEL){touch_active=list_touch=0;held=1;}
     if(type==EVT_POINTERLONG && list_touch&&!held&&!group_listing&&shelf_open){
         context=shelf_index(cell(touch_x,touch_y));
         if(context>=0){held=1;list_touch=0;OpenMenu(actions,500,X(90),Y(165),action);}
     }
     if(type==EVT_POINTERUP){
+        if(!touch_active)return 0;
+        touch_active=0;
         if(held){held=0;return 0;}
         if(list_touch&&shelf_open){
             list_touch=0;int dx=x-touch_x,dy=y-touch_y;
@@ -733,15 +813,16 @@ static int handler(int type,int x,int y){
             if(group_listing)open_group(pos);else launch(shelf_index(pos));
             return 0;
         }
+        if(abs(x-touch_x)>max(24,X(35))||abs(y-touch_y)>max(24,H(35)))return 0;
         if(calendar||detail>=0){
             if(inside(x,y,40,25,185,99))back();
             else if(calendar && inside(x,y,55,280,668,87))action(510);
             else if(detail>=0 && inside(x,y,510,25,230,99)){context=detail;OpenMenu(actions,500,X(90),Y(165),action);}
-            else if(detail>=0 && inside(x,y,55,1040,668,100))launch(detail);
+            else if(detail>=0 && inside(x,y,55,FOOT_Y,668,ACTION_H))launch(detail);
         }else if(inside(x,y,560,40,180,90)){settings=!settings;draw();}
         else if(settings){
-            if(inside(x,y,55,885,668,65))SetWeakTimer("verseshelf-refresh",refresh,10);
-            else if(inside(x,y,55,1005,668,90))CloseApp();
+            if(inside(x,y,55,885,668,ACTION_H))SetWeakTimer("verseshelf-refresh",refresh,10);
+            else if(inside(x,y,55,FOOT_Y,668,ACTION_H))CloseApp();
         }else if(library_view){
             if(inside(x,y,45,40,180,85))back();
             else if(inside(x,y,230,40,320,85))OpenMenu(grouping_menu,400+group_mode,X(230),Y(120),menu_done);
@@ -754,12 +835,13 @@ static int handler(int type,int x,int y){
             else if(!group_listing&&inside(x,y,522,202,206,76)){
                 tiles=x<X(590)?0:x<X(658)?1:2;position(offset);draw();
             }else if(inside(x,y,550,1110,190,90))scroll_shelf((x<X(645)?-1:1)*visible()/columns());
-        }else if(inside(x,y,55,130,668,415)||inside(x,y,55,590,668,85))launch(0);
+        }else if(inside(x,y,55,130,668,415)||inside(x,y,55,590,668,ACTION_H))launch(0);
         else if(inside(x,y,55,696,668,60)){
             int target=x<X(393)?1:2;
             for(int i=1;i<library.count;i++)if(library.books[i].opened&&!--target){launch(i);break;}
         }else if(inside(x,y,55,770,668,240)){calendar=1;draw();}
-        else if(inside(x,y,55,library_button_y(),668,95)){library_view=1;rebuild_shelf();position(offset);draw();}
+        else if(has_yaknigi&&inside(x,y,398,FOOT_Y,325,ACTION_H))open_yaknigi();
+        else if(inside(x,y,55,FOOT_Y,has_yaknigi?325:668,ACTION_H)){library_view=1;rebuild_shelf();position(offset);draw();}
     }
     if((type==EVT_HIDE||type==EVT_EXIT)&&db){
         pref(db,"view",tiles);

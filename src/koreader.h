@@ -7,6 +7,8 @@ typedef struct {int has_pages,today_pages,year_days;long long daily[366]; int pr
 void ko_load(Library *lib,KoState *state,const char *progress_file,const char *stats_file,time_t now);
 int ko_select_current(Library *lib,const char *filename);
 /* Existing-instance protocol verified against the installed PocketBook launcher. */
+int ko_task(const char *pidfile,const char *procroot);
+int ko_write_request(const char *request,const char *value);
 int ko_running_request(const char *book,const char *pidfile,const char *procroot,const char *request,int *pid);
 
 #endif

@@ -39,6 +39,15 @@ int main(void){
     assert(ko_running_request("/mnt/ext1/Books/a ' кириллица.epub",pidfile,dir,request,&task)==1&&task==123);
     FILE *rf=fopen(request,"rb");assert(rf);char actual[200];assert(fgets(actual,sizeof(actual),rf));fclose(rf);
     assert(!strcmp(actual,"/mnt/ext1/Books/a ' кириллица.epub\n"));
+    char child[256],statfile[256];
+    snprintf(child,sizeof child,"%s/145",dir);assert(!mkdir(child,0700));
+    snprintf(statfile,sizeof statfile,"%s/145/stat",dir);
+    writefile(statfile,"145 (reader.lua) S 123 145 123 0 -1");
+    assert(ko_running_request("/mnt/ext1/Books/a.epub",pidfile,dir,request,&task)==1&&task==145);
+    writefile(statfile,"145 (reader.lua) S 123 123 100");assert(ko_task(pidfile,dir)==123);
+    writefile(statfile,"145 (reader.lua) S 999 145 100");assert(ko_task(pidfile,dir)==123);
+    writefile(statfile,"145 (reader.lua) Z 123 145 100");assert(ko_task(pidfile,dir)==123);
+    unlink(statfile);rmdir(child);
     writefile(cmdline,"unrelated-process");assert(ko_running_request("/mnt/ext1/Books/a.epub",pidfile,dir,request,&task)==0);
     assert(ko_running_request("/mnt/ext1/Books/a\nepub",pidfile,dir,request,&task)==-1);
     unlink(request);unlink(cmdline);rmdir(proc);unlink(pidfile);rmdir(dir);

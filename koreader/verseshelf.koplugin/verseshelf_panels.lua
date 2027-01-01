@@ -12,7 +12,7 @@ function M.chapter_remaining(footer,pageno)
     return string.format('%d / %d',left,total)
 end
 function M.apply(bridge)
-    local footer=bridge.ui.footer
+    local footer=bridge.ui.footer or (bridge.ui.view and bridge.ui.view.footer)
     if not footer or type(footer.getChapterProgress)~='function' then return false end
     if footer._verseshelf_chapter_remaining then return true end
     local original=footer.getChapterProgress

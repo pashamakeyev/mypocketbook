@@ -72,17 +72,47 @@ void ko_load(Library *l,KoState *k,const char *pf,const char *sf,time_t now){
 }
 
 #include <unistd.h>
-int ko_running_request(const char *book,const char *pidfile,const char *procroot,const char *request,int *task){
-    if(!supported_path(book)||strchr(book,'\n')||strchr(book,'\r'))return -1;
+#include <dirent.h>
+int ko_task(const char *pidfile,const char *procroot){
     FILE *f=fopen(pidfile,"rb");if(!f)return 0;long pid=0;char extra;
     int parsed=fscanf(f,"%ld %c",&pid,&extra);fclose(f);if(parsed!=1||pid<2||pid>INT_MAX)return 0;
     char path[4096],cmd[1024];if(snprintf(path,sizeof(path),"%s/%ld/cmdline",procroot,pid)>=(int)sizeof(path))return 0;
     f=fopen(path,"rb");if(!f)return 0;size_t n=fread(cmd,1,sizeof(cmd)-1,f);fclose(f);
     for(size_t i=0;i<n;i++)if(!cmd[i])cmd[i]=' ';cmd[n]=0;
     if(!strstr(cmd,"/tmp/koreader.app")&&!strstr(cmd,"/applications/koreader.app"))return 0;
-    if(snprintf(path,sizeof(path),"%s.vs-XXXXXX",request)>=(int)sizeof(path))return -1;
-    int fd=mkstemp(path);if(fd<0)return -1;f=fdopen(fd,"wb");if(!f){close(fd);unlink(path);return -1;}
-    int ok=fprintf(f,"%s\n",book)>0;if(fflush(f)||fsync(fd))ok=0;if(fclose(f))ok=0;
-    if(!ok||rename(path,request)){unlink(path);return -1;}
+    /* InkView routes events to a process group. With shell job control
+       the reader can have its own group, distinct from the launcher's. */
+    int task=(int)pid;
+    DIR *dir=opendir(procroot);
+    if(!dir)return task;
+    struct dirent *entry;
+    while((entry=readdir(dir))){
+        const char *name=entry->d_name;
+        if(!*name || name[strspn(name,"0123456789")])continue;
+        if(snprintf(path,sizeof path,"%s/%s/stat",procroot,name)>=(int)sizeof path)continue;
+        f=fopen(path,"r");if(!f)continue;
+        int child,parent,group;char state;
+        int fields=fscanf(f,"%d (reader.lua) %c %d %d",&child,&state,&parent,&group);
+        fclose(f);
+        if(fields==4 && state!='Z' && parent==pid && (group==child || group==pid)){
+            task=group;break;
+        }
+    }
+    closedir(dir);
+    return task;
+}
+int ko_write_request(const char *request,const char *value){
+    char path[4096];FILE *f;
+    if(snprintf(path,sizeof(path),"%s.vs-XXXXXX",request)>=(int)sizeof(path))return 0;
+    int fd=mkstemp(path);if(fd<0)return 0;f=fdopen(fd,"wb");if(!f){close(fd);unlink(path);return 0;}
+    int ok=fprintf(f,"%s\n",value)>0;if(fflush(f)||fsync(fd))ok=0;if(fclose(f))ok=0;
+    if(!ok||rename(path,request)){unlink(path);return 0;}
+    return 1;
+}
+int ko_running_request(const char *book,const char *pidfile,const char *procroot,const char *request,int *task){
+    if(!supported_path(book)||strchr(book,'\n')||strchr(book,'\r'))return -1;
+    int pid=ko_task(pidfile,procroot);
+    if(!pid)return 0;
+    if(!ko_write_request(request,book))return -1;
     *task=(int)pid;return 1;
 }
