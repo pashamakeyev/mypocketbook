@@ -16,7 +16,7 @@ static void launch(int i);
 static void refresh(void);
 static void draw(void);
 static KoState ko;
-enum { LIST_TOP=294, LIST_H=812 };
+#include "shelf_layout.h"
 /* Reference coordinates: 784 x 1200. All hit regions use the same transform. */
 static Library library;
 static int width, height, selected, offset=0, settings, library_view, sort_name, status_filter, tiles, sleeping;
@@ -27,7 +27,7 @@ static char group_key[512];
 typedef struct {char key[512];int count;} Group;
 static Group groups[4000];
 static int group_count;
-static ifont *regular, *small, *heading, *titlefont, *number;
+static ifont *regular, *small, *heading, *titlefont, *number, *tile_title, *tile_author;
 static int fontsize;
 static const int bg=0xffffff, panel=0xffffff, ink=0x111111, muted=0x444444, rule=0x999999;
 typedef struct {char path[4096];int w,h;ibitmap *bitmap;} Cover;
@@ -149,7 +149,7 @@ static void choice(int x,int y,int w,const char *label,int active){
 static void view_icon(int x,int mode){
     int fg=tiles==mode?panel:ink;
     choice(x,207,60,"",tiles==mode);
-    int cols=mode?mode+1:1,rows=mode?cols:3;
+    int cols=mode?mode+1:1,rows=mode?2:3;
     for(int i=0;i<rows;i++)for(int j=0;j<cols;j++)
         area(x+11+j*39/cols,219+i*36/rows,39/cols-3,mode?36/rows-3:5,fg);
 }
@@ -165,10 +165,12 @@ static ifont *openfont(const char *name,int size){
 }
 static void fonts(void){
     int size=max(17,S(27));if(size==fontsize)return;
-    if(regular){CloseFont(regular);CloseFont(small);CloseFont(heading);CloseFont(titlefont);CloseFont(number);}
+    if(regular){CloseFont(regular);CloseFont(small);CloseFont(heading);CloseFont(titlefont);CloseFont(number);CloseFont(tile_title);CloseFont(tile_author);}
     regular=openfont("DejaVuSans",size);small=openfont("DejaVuSans",max(14,S(23)));
     heading=openfont("DejaVuSans-Bold",max(27,S(48)));
     titlefont=openfont("DejaVuSans-Bold",max(19,S(30)));
+    tile_title=openfont("LiberationSans-Bold",max(16,S(24)));
+    tile_author=openfont("LiberationSans",max(15,S(22)));
     number=openfont("DejaVuSans-Bold",max(27,S(48)));fontsize=size;
 }
 static void cover(int slot,int index,int x,int y,int w,int h){
@@ -204,24 +206,91 @@ static void cover(int slot,int index,int x,int y,int w,int h){
 }
 
 static int columns(void){return group_listing?1:tiles+1;}
-static int visible(void){int c=columns();return c==1?7:c*c;}
-static int row_height(void){return LIST_H/(visible()/columns());}
-static int scroll_limit(void){
-    int c=columns(), n=max(0,shelf_count-visible());
-    return (n+c-1)/c*c;
-}
+static int rows(void){return shelf_rows(columns(),group_listing);}
+static int visible(void){return rows()*columns();}
+static int row_height(void){return LIST_H/rows();}
+static int scroll_limit(void){return last_offset(shelf_count,columns(),rows());}
 static void position(int pos){
-    int c=columns();
-    offset=max(0,pos)/c*c;
-    if(offset>scroll_limit())offset=scroll_limit();
+    offset=aligned_offset(pos,shelf_count,columns(),rows());
     selected=group_listing?-1:shelf_index(offset);
 }
+
+/* Black ribbon with a small open book. The white contour stays readable
+   against dark covers. Keep it in the cover's own bounds at either scale. */
+static void bookmark(int right,int top,int thumbnail){
+    int w=max(22,S(thumbnail?35:48)),border=max(1,w/18);
+    int x=right-w-2,y=top;
+    for(int j=0;j<w;j++){
+        int h=ribbon_height(j,w);
+        FillArea(x+j,y,1,h,panel);
+        if(j>=border && j<w-border)
+            FillArea(x+j,y+border,1,h-3*border,0);
+    }
+    int mid=x+w/2,half=w*28/100,stroke=max(2,w/14);
+    for(int j=-half;j<=half;j++){
+        int d=abs(j),curve=(2*d-half)*(2*d-half)*stroke/(half*half);
+        int start=y+w/4+curve,end=start+w/3;
+        if((j>=-stroke/2 && j<(stroke+1)/2) || d>half-stroke)
+            FillArea(mid+j,start,1,end-start+stroke,panel);
+        else {
+            FillArea(mid+j,start,1,stroke,panel);
+            FillArea(mid+j,end,1,stroke,panel);
+        }
+    }
+}
+
+static void shelf_cover(int slot,int index,int x,int y,int w,int h,int thumbnail){
+    cover(slot,index,x,y,w,h);
+    if(states[index]==FINISHED)bookmark(X(x)+X(w),Y(y),thumbnail);
+}
+
 static void badge(int i,char *out,size_t cap){
     int pct=progress(&library.books[i]);
     if(states[i]==READING && pct==0)snprintf(out,cap,"<1%%");
     else if(states[i]==READING && pct>0)snprintf(out,cap,"%d%%",pct);
-    else snprintf(out,cap,"%s",states[i]==FINISHED?"✓":states[i]==PLAN?"План":states[i]==PAUSED?"Пауза":states[i]==UNKNOWN?"?":"");
+    else snprintf(out,cap,"%s",states[i]==PLAN?"План":states[i]==PAUSED?"Пауза":states[i]==UNKNOWN?"?":"");
 }
+
+static void book_row(int slot,int i,int y,const char *mark){
+    Book *b=&library.books[i];
+    int available=*mark?433:536;
+    shelf_cover(slot,i,61,y+6,85,121,1);
+    text(177,y+23,available,44,b->title,titlefont,ink,ALIGN_LEFT);
+    char detail_line[512];
+    if(group_mode==2 && group_active && b->series_number_known)
+        snprintf(detail_line,sizeof detail_line,"№ %.8g · %s",b->series_index,b->author);
+    else snprintf(detail_line,sizeof detail_line,"%s",b->author);
+    text(177,y+68,available,41,detail_line,regular,muted,ALIGN_LEFT);
+    if(*mark)text(612,y+44,100,44,mark,regular,ink,ALIGN_RIGHT);
+}
+
+static void book_tile(int slot,int i,int x,int y,int w,const char *mark){
+    Book *b=&library.books[i];
+    int cw=columns()==2?195:177,ch=columns()==2?273:264;
+    int cx=x+(w-cw)/2,cy=y+15;
+    shelf_cover(slot,i,cx,cy,cw,ch,0);
+    if(*mark){
+        int mw=76;
+        area(cx+cw-mw,cy,mw,37,panel);
+        text(cx+cw-mw,cy+3,mw,33,mark,small,ink,ALIGN_CENTER);
+    }
+    if(states[i]==READING){
+        int pct=progress(b);
+        area(cx,cy+ch+1,cw,4,rule);
+        if(pct>0)area(cx,cy+ch+1,max(1,cw*pct/100),4,ink);
+    }
+    int ty=cy+ch+11;
+    SetFont(tile_title,ink);
+    int lines=TextRectHeight(X(w-6),b->title,ALIGN_CENTER|VALIGN_TOP)>H(30)?2:1;
+    text(x+3,ty,w-6,lines*30,b->title,tile_title,ink,ALIGN_CENTER);
+    char compact[256];
+    const char *author=b->author;
+    SetFont(tile_author,muted);
+    if(StringWidth(author)>X(w-6) && compact_author(author,compact,sizeof compact))
+        author=compact;
+    text(x+3,ty+lines*30+4,w-6,35,author,tile_author,muted,ALIGN_CENTER);
+}
+
 static void draw_shelf(void){
     area(40,LIST_TOP,710,1200-LIST_TOP,panel);
     int c=columns(),rh=row_height();
@@ -233,30 +302,13 @@ static void draw_shelf(void){
             text(55,y+24,535,73,group_label(g->key),regular,ink,ALIGN_LEFT);
             snprintf(line,sizeof line,"%d  ›",g->count);
             text(600,y+30,110,50,line,regular,ink,ALIGN_RIGHT);
+            area(55,y+rh-2,660,2,rule);
         }else{
             int i=shelf_index(offset+r);
-            Book *b=&library.books[i];badge(i,mark,sizeof mark);
-            if(c==1){
-                if(!i && b->opened)area(40,y+11,5,85,ink);
-                text(55,y+10,550,45,b->title,titlefont,ink,ALIGN_LEFT);
-                if(group_mode==2 && group_active && b->series_number_known)
-                    snprintf(line,sizeof line,"№ %.8g · %s",b->series_index,b->author);
-                else snprintf(line,sizeof line,"%s",b->author);
-                text(55,y+58,550,40,line,small,muted,ALIGN_LEFT);
-                text(610,y+33,105,45,mark,regular,ink,ALIGN_RIGHT);
-            }else{
-                int w=666/c,x=55+(r%c)*w,h=c==2?260:161,cw=c==2?178:112;
-                cover(r+1,i,x+(w-cw)/2,y+3,cw,h);
-                int pct=states[i]==FINISHED?100:progress(b);
-                area(x+12,y+h+12,w-24,5,rule);
-                if(pct>0)area(x+12,y+h+12,(w-24)*pct/100,5,ink);
-                text(x+4,y+h+25,w-8,c==2?62:36,b->title,c==2?regular:small,ink,ALIGN_CENTER);
-                text(x+4,y+h+(c==2?83:62),w-8,36,b->author,small,muted,ALIGN_CENTER);
-                if(*mark){int mw=c==3?68:76;area(x+w-mw,y+5,mw,38,panel);
-                    text(x+w-mw,y+7,mw,35,mark,small,ink,ALIGN_CENTER);}
-            }
+            badge(i,mark,sizeof mark);
+            if(c==1)book_row(r+1,i,y,mark);
+            else book_tile(r+1,i,SHELF_X+(r%c)*(SHELF_WIDTH/c),y,SHELF_WIDTH/c,mark);
         }
-        if(c==1)area(55,y+rh-2,660,2,rule);
     }
     if(!shelf_count)text(55,510,668,150,"Нет совпадений. Измените фильтр или поиск.",regular,muted,ALIGN_CENTER);
     if(scroll_limit()){
@@ -465,14 +517,14 @@ static void book_info(int i){
 }
 static void draw(void){
     width=ScreenWidth();height=ScreenHeight();top_inset=0;fonts();
-    if(!regular||!small||!heading||!titlefont||!number){CloseApp();return;}
+    if(!regular||!small||!heading||!titlefont||!number||!tile_title||!tile_author){CloseApp();return;}
     SetClip(0,0,width,height);
     FillArea(0,0,width,height,bg);
 
     if(sleeping){draw_sleep();if(!capture_only)FullUpdate();return;}
     if(calendar){activity();FullUpdate();return;}
     if(detail>=0 && detail<library.count){book_info(detail);FullUpdate();return;}
-    if(settings)text(55,51,610,70,"VerseShelf 0.4.0",titlefont,ink,ALIGN_LEFT);
+    if(settings)text(55,51,610,70,"VerseShelf 0.5.0",titlefont,ink,ALIGN_LEFT);
     if(!sleeping)text(560,59,180,55,settings?"Закрыть":"Настройки",small,ink,ALIGN_CENTER);
     if(settings && !sleeping){
         int finished=0,opened=0;char s[512];
@@ -632,10 +684,10 @@ static void back(void){
     draw();
 }
 static int cell(int x,int y){
-    if(!inside(x,y,55,LIST_TOP,666,LIST_H))return -1;
+    if(!inside(x,y,SHELF_X,LIST_TOP,SHELF_WIDTH,LIST_H))return -1;
     int c=columns(),r=0,col=0;
     while(r+1<visible()/c && y>=Y(LIST_TOP+(r+1)*row_height()))r++;
-    while(col+1<c && x>=X(55+(col+1)*(666/c)))col++;
+    while(col+1<c && x>=X(SHELF_X+(col+1)*(SHELF_WIDTH/c)))col++;
     int pos=offset+r*c+col;return pos<shelf_count?pos:-1;
 }
 static int handler(int type,int x,int y){
@@ -715,7 +767,7 @@ static int handler(int type,int x,int y){
     }
     if(type==EVT_EXIT){
         ClearTimer(refresh);ClearTimer(resume_book);for(int i=0;i<10;i++)free(covers[i].bitmap);
-        if(regular){CloseFont(regular);CloseFont(small);CloseFont(heading);CloseFont(titlefont);CloseFont(number);}
+        if(regular){CloseFont(regular);CloseFont(small);CloseFont(heading);CloseFont(titlefont);CloseFont(number);CloseFont(tile_title);CloseFont(tile_author);}
         sqlite3_close(db);db=NULL;
     }
     return 0;
