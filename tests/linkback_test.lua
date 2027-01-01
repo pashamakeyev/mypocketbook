@@ -41,6 +41,8 @@ bridge.link_back.paused=true;bridge.link_back:hide();bridge.link_back:queue();dr
 bridge.link_back.paused=false;bridge.link_back:queue();drain();assert(bridge.link_back.widget)
 -- New geometry is applied on the next page/dimension notification.
 width,height=600,800;bridge.link_back:queue();drain();assert(bridge.link_back.widget.dimen.x+bridge.link_back.widget.dimen.w<=width)
+bridge.ui.footer.pageno=5;bridge.link_back:queue();drain()
+bridge.ui.footer.pageno=8;bridge.link_back:queue();drain();assert(not bridge.link_back.widget)
 local nav=bridge.link_back;nav:queue();nav:dispose();drain();assert(not bridge.link_back and link.addCurrentLocationToStack==original_add)
 assert(not M.apply{ui={}})
 print('Link return tests passed: deferred jump, exact history return, nested links, same location, clear, suspend/resume, geometry, cleanup')

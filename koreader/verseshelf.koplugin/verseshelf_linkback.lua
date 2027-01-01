@@ -13,9 +13,14 @@ end
 function Nav:sync()
     if self.dead then return end
     local stack=self.link.location_stack
-    if self.paused or not self.bridge.ui.document or not stack or #stack==0 then self:hide();return end
+    if self.expired or self.paused or not self.bridge.ui.document or not stack or #stack==0 then self:hide();return end
     local same=self.link:compareLocationToCurrent(stack[#stack])
     if same then self:hide();return end
+    local footer=self.bridge.ui.footer
+    local page=footer and footer.pageno
+    if page and self.last_page and page~=self.last_page then self.turns=(self.turns or 0)+math.abs(page-self.last_page) end
+    self.last_page=page
+    if (self.turns or 0)>=3 then self.expired=true;self:hide();return end
     local sw,sh=Screen:getWidth(),Screen:getHeight()
     if self.widget and self.sw==sw and self.sh==sh then return end
     self:hide();self.sw=sw;self.sh=sh
@@ -26,6 +31,7 @@ function Nav:sync()
     local button=Button:new{icon='chevron.left',icon_width=Screen:scaleBySize(36),icon_height=Screen:scaleBySize(36),width=Screen:scaleBySize(64),height=Screen:scaleBySize(64),margin=0,bordersize=2,radius=Screen:scaleBySize(10),callback=function()
         nav:hide()
         nav.link:onGoBackLink()
+        nav.expired=false;nav.turns=0;nav.last_page=nil
         nav:queue()
     end}
     local size=button:getSize()
@@ -33,6 +39,14 @@ function Nav:sync()
     local y=math.max(0,sh-footer_height-size.h-margin)
     local widget=WidgetContainer:new{name="verseshelf_return",dimen=Geom:new{x=x,y=y,w=size.w,h=size.h},button}
     function widget:paintTo(bb)button:paintTo(bb,x,y)end
+    function widget:handleEvent(event)
+        local handled=WidgetContainer.handleEvent(self,event)
+        if handled then return handled end
+        if event.handler=='onGesture' or event.handler=='onKeyPress' or event.handler=='onKeyRelease' then
+            nav.bridge.ui:handleEvent(event)
+            return true
+        end
+    end
     function widget:onCloseWidget()self:free()end
     self.widget=widget
     UIManager:show(widget,'ui',widget.dimen)
@@ -63,6 +77,9 @@ function M.apply(bridge)
         if type(link[name])=='function' then
             local original=link[name];nav.originals[name]=original
             local wrapper=function(self,...)
+                if name=='addCurrentLocationToStack' or name=='onGoForwardLink' then
+                    nav.expired=false;nav.turns=0;nav.last_page=nil
+                end
                 local result=original(self,...)
                 nav:queue()
                 return result

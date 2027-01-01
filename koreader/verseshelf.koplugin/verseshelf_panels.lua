@@ -18,7 +18,18 @@ function M.apply(bridge)
     local original=footer.getChapterProgress
     footer.getChapterProgress=function(self,percentage,pageno)
         if percentage then return original(self,percentage,pageno)end
-        return M.chapter_remaining(self,pageno)
+        local page=pageno or self.pageno
+        local value=M.chapter_remaining(self,page)
+        local left=tonumber(value:match("^(%d+)"))
+        local stats=self.ui.statistics
+        if left and stats and (stats.book_read_pages or 0)>0 and stats.avg_time and stats.avg_time>0 then
+            value=string.format("Гл. %d стр. ≈%d мин",left,math.ceil(left*stats.avg_time/60))
+        elseif left then value="Гл. "..left.." стр."
+        else value="" end
+        if self.pages and self.pages>0 and page then
+            value=value..(value~="" and " · " or "")..math.min(100,math.floor(page*100/self.pages)).."%"
+        end
+        return value
     end
     footer._verseshelf_chapter_remaining=true
     if footer.onUpdateFooter then footer:onUpdateFooter(true)end

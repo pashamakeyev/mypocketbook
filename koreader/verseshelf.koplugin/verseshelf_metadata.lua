@@ -21,10 +21,10 @@ function M.read()
     local count=0
     for line in f:lines()do
         count=count+1;if count>1000 then break end
-        local p,t,n,a,s,i=line:match('^([0-9a-f]+)\t(%d+)\t(%d+)\t([0-9a-f]*)\t([0-9a-f]*)\t([^\t]+)$')
+        local p,t,n,a,s,i,d=line:match('^([0-9a-f]+)\t(%d+)\t(%d+)\t([0-9a-f]*)\t([0-9a-f]*)\t([^\t]+)\t?([0-9a-f]*)$')
         if p then
             p=unhex(p);a=unhex(a);s=unhex(s);i=tonumber(i)
-            if allowed(p) and a and s and i and i==i and i>=-1 and i<math.huge then records[p]={mtime=tonumber(t),bytes=tonumber(n),authors=a,series=s,index=i} end
+            if allowed(p) and a and s and i and i==i and i>=-1 and i<math.huge then records[p]={mtime=tonumber(t),bytes=tonumber(n),authors=a,series=s,index=i,description=line:match("\t[^\t]+\t[0-9a-f]*$") and select(2,line:gsub("\t",""))==6 and unhex(d) or nil} end
         end
     end
     f:close();return records
@@ -34,7 +34,7 @@ function M.write(records)
     local f=assert(io.open(ROOT..'/metadata.tsv.tmp','wb'));assert(f:write('VSM1\n'))
     for i=1,math.min(#paths,1000)do
         local p=paths[i];local r=records[p]
-        assert(f:write(string.format('%s\t%d\t%d\t%s\t%s\t%.12g\n',hex(p),r.mtime,r.bytes,hex(r.authors),hex(r.series),r.index)))
+        assert(f:write(string.format('%s\t%d\t%d\t%s\t%s\t%.12g\t%s\n',hex(p),r.mtime,r.bytes,hex(r.authors),hex(r.series),r.index,hex(r.description or ''))))
     end
     assert(f:close());assert(os.rename(ROOT..'/metadata.tsv.tmp',ROOT..'/metadata.tsv'))
 end
@@ -42,7 +42,7 @@ function M.index_one(bridge,path,records)
     if not allowed(path) then return end
     local attrs=lfs.attributes(path);if not attrs or attrs.mode~='file' then return end
     local old=records[path]
-    if old and old.mtime==attrs.modification and old.bytes==attrs.size then return end
+    if old and old.description and old.mtime==attrs.modification and old.bytes==attrs.size then return end
     local doc,owned
     local ok,props=pcall(function()
         if bridge.ui.document and bridge.ui.document.file==path then doc=bridge.ui.document
@@ -60,7 +60,9 @@ function M.index_one(bridge,path,records)
     if not props then return end
     local index=tonumber(props.series_index)
     if not index or index~=index or index<0 or index==math.huge then index=-1 end
-    records[path]={mtime=attrs.modification,bytes=attrs.size,authors=text(props.authors or props.author,1023),series=text(props.series,511),index=index}
+    local desc=props.description or props.comments
+    desc=type(desc)=='string' and desc:gsub('<[^>]+>',' '):gsub('%s+',' ') or ''
+    records[path]={description=text(desc,1535),mtime=attrs.modification,bytes=attrs.size,authors=text(props.authors or props.author,1023),series=text(props.series,511),index=index}
     return true
 end
 function M.start(bridge)

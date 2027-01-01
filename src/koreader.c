@@ -45,14 +45,16 @@ static int read_progress(Library *l,const char *name){
 }
 static int read_stats(KoState *k,const char *name,time_t now){
     FILE *f=fopen(name,"rb");if(!f)return 0;char line[160],date[11];long long exported;
-    if(!fgets(line,sizeof(line),f)||sscanf(line,"VSS1\t%lld",&exported)!=1){fclose(f);return 0;}
+    if(!fgets(line,sizeof(line),f)||(sscanf(line,"VSS1\t%lld",&exported)!=1 && sscanf(line,"VSS2\t%lld",&exported)!=1)){fclose(f);return 0;}
     struct tm tm;if(!localtime_r(&now,&tm)){fclose(f);return 0;}
-    long today=daynum(tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday),previous=LONG_MAX,expected=today;
+    k->has_pages=line[3]=='2';long today=daynum(tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday),previous=LONG_MAX,expected=today;
     int ok=1,started=0,ended=0,count=0;
     while(fgets(line,sizeof(line),f)){
-        long long seconds;int used=0;if(++count>36600||sscanf(line,"%10s\t%lld%n",date,&seconds,&used)!=2||strcmp(line+used,"\n")||seconds<0){ok=0;break;}
+        long long seconds;int used=0,pages=0;int fields=k->has_pages?sscanf(line,"%10s\t%lld\t%d%n",date,&seconds,&pages,&used):sscanf(line,"%10s\t%lld%n",date,&seconds,&used);if(++count>36600||fields!=2+k->has_pages||pages<0||strcmp(line+used,"\n")||seconds<0){ok=0;break;}
         long day=parsedate(date);if(day<0||day>=previous||k->total_seconds>LLONG_MAX-seconds){ok=0;break;}previous=day;
-        k->total_seconds+=seconds;if(day==today)k->today_seconds=seconds;
+        k->total_seconds+=seconds;if(day==today){k->today_seconds=seconds;k->today_pages=pages;}
+        if(day<=today && today-day<366)k->daily[today-day]=seconds;
+        if(seconds && day<=today && today-day<=tm.tm_yday)k->year_days++;
         if(seconds>0){k->read_days++;if(day<=today&&!ended){if(!started){if(day==today||day==today-1){expected=day;started=1;}else ended=1;}
             if(started){if(day==expected){k->streak++;expected--;}else ended=1;}}}
     }

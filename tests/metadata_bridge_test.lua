@@ -21,12 +21,12 @@ package.preload['logger']=function()return {warn=function(_,err)error(err)end}en
 package.preload['ui/uimanager']=function()return {nextTick=function(_,fn)queue[#queue+1]=fn end,scheduleIn=function(_,time,fn)assert(time==0.2);queue[#queue+1]=fn end}end
 package.preload['document/documentregistry']=function()return {hasProvider=function()return true end,openDocument=function(_,path)
  opens=opens+1;assert(path==other)
- return {loadDocument=function(_,render)assert(render==false);return true end,getProps=function()props_reads=props_reads+1;return {authors='Alpha\nBeta',series='Cycle',series_index=1.5}end,close=function()closes=closes+1 end}
+ return {loadDocument=function(_,render)assert(render==false);return true end,getProps=function()props_reads=props_reads+1;return {description='<p>Описание</p>',authors='Alpha\nBeta',series='Cycle',series_index=1.5}end,close=function()closes=closes+1 end}
 end}end
 local bridge={ui={document={file=current,getProps=function()props_reads=props_reads+1;return {authors='Current Author',series='Current Series',series_index=0}end}}}
 local M=dofile(arg[1]);local function drain()while #queue>0 do table.remove(queue,1)() end end
 M.start(bridge);drain();assert(opens==1 and closes==1 and props_reads==2 and not bridge.metadata_indexing)
-local records=M.read();assert(records[current].index==0 and records[other].series=='Cycle' and records[other].index==1.5 and records[other].authors=='Alpha\nBeta')
+local records=M.read();assert(records[other].description:find("Описание",1,true));assert(records[current].index==0 and records[other].series=='Cycle' and records[other].index==1.5 and records[other].authors=='Alpha\nBeta')
 M.start(bridge);drain();assert(opens==1 and props_reads==2) -- unchanged files never reopen
 modified=101;M.start(bridge);drain();assert(opens==2 and closes==2 and props_reads==3)
 print('Metadata bridge tests passed: metadata-only parsing, current-document reuse, atomic cache, fingerprints, fractional sequence, coauthors')

@@ -16,6 +16,9 @@ int main(void){
     writefile(s,"VSS1\t100\n2025-11-04\t180\n2025-11-03\t120\n2025-11-02\t10\n2025-10-30\t60\n");
     init();ko_load(&lib,&k,p,s,now);assert(k.stats_ready&&k.progress_ready&&k.today_seconds==180&&k.total_seconds==370&&k.streak==3&&k.read_days==4);
     assert(strstr(lib.books[0].path,"b.epub")&&progress(&lib.books[0])==42);assert(progress(&lib.books[1])==-1&&!lib.books[1].completed); /* no stock progress leak */
+    writefile(s,"VSS2\t100\n2025-11-04\t180\t8\n2025-11-02\t120\t4\n2024-11-03\t70\t1\n");
+    init();ko_load(&lib,&k,p,s,now);assert(k.stats_ready&&k.has_pages&&k.today_pages==8&&k.year_days==2&&k.daily[2]==120&&k.daily[1]==0);
+    writefile(s,"VSS2\t100\n2025-11-04\t180\t-2\n");init();ko_load(&lib,&k,p,s,now);assert(!k.stats_ready);
     writefile(s,"VSS1\t100\n2025-11-03\t120\n2025-11-02\t10\n");init();ko_load(&lib,&k,p,s,now);assert(k.streak==2&&k.today_seconds==0);
     writefile(s,"VSS1\t100\n2025-11-02\t120\n");init();ko_load(&lib,&k,p,s,now);assert(k.streak==0);
     writefile(s,"VSS1\t100\n2025-02-30\t100\n");init();ko_load(&lib,&k,p,s,now);assert(!k.stats_ready);

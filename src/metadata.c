@@ -11,19 +11,21 @@ static int decode(char *out,size_t cap,const char *s){
     }if(!v)return 0;out[i/2]=(char)v;}out[n/2]=0;return 1;
 }
 int metadata_load(Library *l,const char *filename){
-    FILE *f=fopen(filename,"rb");if(!f)return 0;char line[16384];int loaded=0,rows=0;
+    FILE *f=fopen(filename,"rb");if(!f)return 0;char line[20480];int loaded=0,rows=0;
     if(!fgets(line,sizeof(line),f) || strcmp(line,"VSM1\n")){fclose(f);return 0;}
     while(fgets(line,sizeof(line),f) && ++rows<=MAX_BOOKS){
         size_t n=strlen(line);if(!n || line[n-1]!='\n')break;line[n-1]=0;
         char *field[6];field[0]=line;int good=1;
         for(int i=1;i<6;i++){char *sep=strchr(field[i-1],'\t');if(!sep){good=0;break;}*sep=0;field[i]=sep+1;}
-        if(!good || strchr(field[5],'\t'))continue;
+        if(!good)continue;
+        char *desc=strchr(field[5],'\t');if(desc)*desc++=0;
         char path[4096],authors[1024],series[512],*end;
         if(!decode(path,sizeof(path),field[0]) || !supported_path(path) || !decode(authors,sizeof(authors),field[3]) || !decode(series,sizeof(series),field[4]))continue;
         long long modified=strtoll(field[1],&end,10);if(end==field[1] || *end || modified<0)continue;
         long long bytes=strtoll(field[2],&end,10);if(end==field[2] || *end || bytes<0)continue;
         double index=strtod(field[5],&end);if(end==field[5] || *end || !isfinite(index) || index< -1)continue;
         for(int i=0;i<l->count;i++){Book *b=&l->books[i];if(strcmp(path,b->path) || b->modified!=modified || b->bytes!=bytes)continue;
+            if(desc&&!decode(b->description,sizeof(b->description),desc))b->description[0]=0;
             if(authors[0]){snprintf(b->authors,sizeof(b->authors),"%s",authors);if(!b->author[0])snprintf(b->author,sizeof(b->author),"%.255s",authors);}
             if(series[0]){snprintf(b->series,sizeof(b->series),"%s",series);b->series_index=index;b->series_number_known=index>=0;}
             loaded++;break;

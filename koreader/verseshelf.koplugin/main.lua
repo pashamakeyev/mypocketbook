@@ -6,6 +6,11 @@ local DataStorage = require("datastorage")
 local SQ3 = require("lua-ljsqlite3/init")
 local lfs = require("libs/libkoreader-lfs")
 local logger = require("logger")
+-- Replace only the transient open-file message, never the paths used for IO.
+local have_gettext,gt=pcall(require,"gettext")
+if have_gettext and type(gt)=="table" and gt.translation then
+    gt.translation["Opening file '%1'."]="Открываю книгу…"
+end
 local Bridge = WidgetContainer:extend { name = "verseshelf", is_doc_only = false }
 local ROOT = "/mnt/ext1/system/verseshelf"
 local function allowed(path)
@@ -45,6 +50,41 @@ function Bridge:capture()
     if ok and tonumber(page) then r.page=math.floor(page) end
     local okpages, pages = pcall(self.ui.document.getPageCount,self.ui.document)
     if okpages and tonumber(pages) then r.pages=math.floor(pages) end
+    local stats=self.ui.statistics
+    if stats and tonumber(stats.book_read_time) and stats.book_read_time>0 then
+        local totals=self.book_times or {}
+        if not self.book_times then
+            local f=io.open(ROOT.."/times.tsv","r")
+            if f then
+                for line in f:lines() do
+                    local key,value=line:match("^([0-9a-f]+)\t(%d+)$")
+                    if key then totals[key]=tonumber(value) end
+                end
+                f:close()
+            end
+            self.book_times=totals
+        end
+        local key=hex(path)
+        local seconds=math.floor(stats.book_read_time+(stats.mem_read_time or 0))
+        if totals[key]~=seconds then
+            totals[key]=seconds
+            local rows={}
+            for k,v in pairs(totals)do rows[#rows+1]=string.format("%s\t%d\n",k,v) end
+            atomic("times.tsv",table.concat(rows))
+        end
+    end
+    if stats and (tonumber(stats.book_read_pages) or 0)>0 and tonumber(stats.avg_time) and stats.avg_time>0 and stats.avg_time<math.huge and r.pages>=r.page and r.page>0 then
+        local toc=self.ui.toc
+        local left=0
+        if toc and toc.getChapterPagesLeft then
+            local valid,count=pcall(toc.getChapterPagesLeft,toc,r.page)
+            if valid and tonumber(count) then left=math.max(0,count) end
+        end
+        local function mins(n)return math.ceil(n*stats.avg_time/60)end
+        atomic("estimate.txt",string.format("%d %d\n%s\n",mins(r.pages-r.page),mins(left),path))
+    else
+        atomic("estimate.txt","")
+    end
     r.opened = self.book_opened or os.time()
     local summary = ds and ds:readSetting("summary") or {}
     r.complete = summary.status == "complete" and 1 or 0
@@ -65,14 +105,13 @@ function Bridge:statistics()
     local path=DataStorage:getSettingsDir().."/statistics.sqlite3"
     if lfs.attributes(path,"mode") ~= "file" then return end
     local db=SQ3.open(path,"ro");db:set_busy_timeout(300)
-    local ok,result=pcall(db.exec,db,[[SELECT date(start_time,'unixepoch','localtime') AS day, SUM(duration) AS seconds
-        FROM page_stat_data WHERE duration > 0 GROUP BY day ORDER BY day DESC]])
+    local ok,result=pcall(db.exec,db,[[SELECT day, SUM(seconds), COUNT(*) FROM (SELECT date(start_time,'unixepoch','localtime') AS day, id_book, page, SUM(duration) AS seconds FROM page_stat_data WHERE duration > 0 GROUP BY day, id_book, page) GROUP BY day ORDER BY day DESC]])
     db:close();if not ok then error(result) end
-    local out={"VSS1\t"..os.time().."\n"}
+    local out={"VSS2\t"..os.time().."\n"}
     if result then
         for i=1,#result[1] do
             local day=result[1][i];local seconds=tonumber(result[2][i])
-            if day and seconds then out[#out+1]=string.format("%s\t%d\n",day,seconds) end
+            if day and seconds then out[#out+1]=string.format("%s\t%d\t%d\n",day,seconds,tonumber(result[3][i]) or 0) end
         end
     end
     atomic("statistics.tsv",table.concat(out))
@@ -165,7 +204,40 @@ function Bridge:persistCurrent()
     assert(os.rename(target..".verseshelf-tmp",target))
     if G_reader_settings then G_reader_settings:saveSetting("lastfile",path);G_reader_settings:saveSetting("start_with","last");G_reader_settings:flush() end
 end
+function Bridge:restartIfRequested()
+    local request=ROOT.."/restart.txt"
+    local f=io.open(request,"r")
+    if not f then return end
+    local issued,path=tonumber(f:read("*l")),f:read("*l")
+    f:close()
+    if not issued or math.abs(os.time()-issued)>60 then os.remove(request);return end
+    if not self.ui.document or self.ui.document.file~=path then return end
+    local rolling=self.ui.rolling
+    if not rolling or not rolling.onGotoPage then return end
+    os.remove(request)
+    rolling:onGotoPage(1)
+    local ds=self.ui.doc_settings
+    if ds then
+        local summary=ds:readSetting("summary") or {}
+        summary.status="reading"
+        ds:saveSetting("summary",summary)
+    end
+    self.ui:saveSettings()
+end
+function Bridge:shortAuthor()
+    local doc=self.ui.document
+    local name=(self.ui.doc_props or {}).authors
+    if not doc or not doc.setAltDocumentProp or type(name)~="string"
+        or name:find("[,;\n&]") then return end
+    local first,last=name:match("^(%S+)%s+.-(%S+)$")
+    if not first or #first<=2 then return end
+    local initial=first:match("^.[\128-\191]*")
+    doc:setAltDocumentProp("authors",initial..". "..last)
+end
 function Bridge:onReaderReady()
+    pcall(self.shortAuthor,self)
+    local restarted,reason=pcall(self.restartIfRequested,self)
+    if not restarted then logger.warn("VerseShelf restart failed",reason) end
     local link_ok,link_err=pcall(function()return require("verseshelf_linkback").apply(self)end)
     if not link_ok or not link_err then logger.warn("VerseShelf return button unavailable",link_err) end
     if lfs.attributes(ROOT.."/chapter-remaining-counter","mode") then

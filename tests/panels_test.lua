@@ -7,7 +7,9 @@ left=-2;assert(M.chapter_remaining(footer)=='0 / 20')
 left=30;assert(M.chapter_remaining(footer)=='20 / 20')
 total=nil;assert(M.chapter_remaining(footer)=='— / —');total=20;left=7
 local bridge={ui={footer=footer}};assert(M.apply(bridge));local wrapped=footer.getChapterProgress
-assert(footer:getChapterProgress()== '7 / 20')
+assert(footer:getChapterProgress()== 'Гл. 7 стр. · 20%')
+footer.ui.statistics={avg_time=30,book_read_pages=5}
+assert(footer:getChapterProgress()=='Гл. 7 стр. ≈4 мин · 20%')
 assert(footer:getChapterProgress(true,101)==101/500)
 assert(M.apply(bridge) and footer.getChapterProgress==wrapped)
 assert(not M.apply{ui={}})

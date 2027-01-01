@@ -26,7 +26,7 @@ package.preload["lua-ljsqlite3/init"] = function()return {open=function(path,mod
  assert(mode=="ro")
  return {set_busy_timeout=function()end,close=function()end,exec=function(_,sql)
  assert(sql:find("page_stat_data",1,true) and not sql:find("UPDATE",1,true))
- return {{"2025-11-04","2025-11-03"},{180,120}}
+ return {{"2025-11-04","2025-11-03"},{180,120},{4,3}}
  end}
 end}end
 os.time=function()return now end
@@ -56,7 +56,7 @@ launch_result=0
 local p=assert(files["/mnt/ext1/system/verseshelf/progress.tsv"])
 assert(p:find("\t5000\t50\t100\t0\n",1,true))
 assert(not p:find("кириллица",1,true)) -- paths are hex-encoded, not Lua or shell strings
-assert(files["/mnt/ext1/system/verseshelf/statistics.tsv"]:find("2025-11-04\t180\n",1,true))
+assert(files["/mnt/ext1/system/verseshelf/statistics.tsv"]:find("2025-11-04\t180\t4\n",1,true))
 B:onPageUpdate();assert(#queued==0) -- rate-limited writes
 now=now+31;B.ui.view.footer.percent_finished=0.75;B:onPageUpdate();drain()
 assert(files["/mnt/ext1/system/verseshelf/progress.tsv"]:find("\t7500\t",1,true))
@@ -65,4 +65,24 @@ assert(files["/mnt/ext1/system/verseshelf/progress.tsv"]:find("\t100\t1\n",1,tru
 local saved_before=saved
 B.ui:onHome();drain();assert(saved==saved_before and launched==3) -- file manager Home
 assert(warnings==1)
+B.ui.document={file=book,getPageCount=function()return 100 end,
+ setAltDocumentProp=function(_,k,v)assert(k=="authors" and v=="А. Куприн");data.short=v end}
+B.ui.doc_props={authors="Александр Иванович Куприн"}
+B:shortAuthor();assert(data.short and B.ui.doc_props.authors=="Александр Иванович Куприн")
+B.ui.statistics={book_read_pages=10,avg_time=30}
+B.ui.toc={getChapterPagesLeft=function()return 6 end}
+B:capture();assert(files["/mnt/ext1/system/verseshelf/estimate.txt"]=="25 3\n"..book.."\n")
+local open_before=io.open
+io.open=function(p,mode)if mode=="r" then return nil end return open_before(p,mode) end
+B.ui.statistics.book_read_time=300
+B:capture();assert(files["/mnt/ext1/system/verseshelf/times.tsv"]:find("\t300\n",1,true))
+local jumped=0
+B.ui.rolling={onGotoPage=function(_,p)assert(p==1);jumped=jumped+1 end}
+B.ui.doc_settings.saveSetting=function(_,key,value)data[key]=value end
+local issued,requested=now-100,book
+io.open=function()local t={tostring(issued),requested};return {read=function()return table.remove(t,1)end,close=function()end}end
+os.remove=function()return true end
+B:restartIfRequested();assert(jumped==0)
+issued=now;requested=book.."x";B:restartIfRequested();assert(jumped==0)
+requested=book;B:restartIfRequested();assert(jumped==1 and data.summary.status=="reading")
 print("KOReader bridge tests passed (lifecycle, progress, saved SQL stats, atomic export, Unicode path, throttling)")

@@ -31,17 +31,17 @@ function Sleep.build(bridge)
         children[#children+1]={v=Image:new{image=cover,image_disposable=true,width=x(260),height=y(400),scale_factor=0},x=x(60),y=y(115)}
     end
     local total,today,streak,completed=0,0,0,0
-    local days={};local f=io.open("/mnt/ext1/system/verseshelf/statistics.tsv","rb")
-    if f then for line in f:lines()do local d,s=line:match("^(%d%d%d%d%-%d%d%-%d%d)\t(%d+)$");if d then days[d]=tonumber(s);total=total+tonumber(s)end end;f:close()end
+    local page_counts={};local days={};local f=io.open("/mnt/ext1/system/verseshelf/statistics.tsv","rb")
+    if f then for line in f:lines()do local d,s,p=line:match("^(%d%d%d%d%-%d%d%-%d%d)\t(%d+)\t(%d+)$");if not d then d,s=line:match("^(%d%d%d%d%-%d%d%-%d%d)\t(%d+)$")end;if p then page_counts[d]=tonumber(p)end;if d then days[d]=tonumber(s);total=total+tonumber(s)end end;f:close()end
     local day=os.date("%Y-%m-%d");today=days[day] or 0
     local now=os.time();local dt=os.date("*t",now);dt.hour=12;dt.min=0;dt.sec=0;now=os.time(dt)
     if not days[os.date("%Y-%m-%d",now)] then now=now-86400 end
     while days[os.date("%Y-%m-%d",now)]do streak=streak+1;now=now-86400 end
     for _,r in pairs(bridge.records)do if r.complete==1 then completed=completed+1 end end
     label("СТАТИСТИКА ЧТЕНИЯ",55,790,650,23)
-    label(math.floor(today/60).." мин",55,870,212,42);label(streak,310,870,180,42);label(completed,555,870,160,42)
+    label(page_counts[day] and (page_counts[day].." стр.") or (math.floor(today/60).." мин"),55,870,212,42);label(streak,310,870,180,42);label(completed,555,870,160,42)
     label("Сегодня",55,955,212,23);label("Серия дней",285,955,212,23);label("Прочитано",520,955,212,23)
-    label("Всего "..math.floor(total/60).." мин чтения",55,1060,650,25)
+    label(string.format("Всего %d ч %02d мин",math.floor(total/3600),math.floor(total/60)%60),55,1060,650,25)
     local widget=WidgetContainer:new{dimen=require("ui/geometry"):new{w=w,h=h},modal=true}
     function widget:paintTo(bb,xx,yy)
         bb:paintRect(xx,yy,w,h,BB.COLOR_WHITE)

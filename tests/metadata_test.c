@@ -14,6 +14,8 @@ int main(void){
     b->modified=101;assert(!metadata_load(&library,file));b->modified=100;
     put(file,"VSM1\n2f6d6e742f657874312f426f6f6b732f612e65707562\t100\t200\t\t\tnan\n");assert(!metadata_load(&library,file));
     put(file,"VSM1\n2f6d6e742f657874312f426f6f6b732f612e65707562\t100\t200\t\t53\t0\n");assert(metadata_load(&library,file)==1&&b->series_index==0);
+    put(file,"VSM1\n2f6d6e742f657874312f426f6f6b732f612e65707562\t100\t200\t\t53\t0\t44657363\n");
+    assert(metadata_load(&library,file)==1&&!strcmp(b->description,"Desc"));
     metadata_request(&library,file);FILE*f=fopen(file,"rb");assert(f);char buffer[100];assert(fgets(buffer,sizeof(buffer),f)&&!strcmp(buffer,"VSREQ1\n"));fclose(f);unlink(file);
     puts("Metadata snapshot tests passed: exact paths, fractional/zero series order, empty fields, stale fingerprints, malformed input");
 }
